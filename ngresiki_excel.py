@@ -14,6 +14,15 @@ Yang dibersihkan:
   3. Sel kosong yang hanya berisi format di luar area data (mis. sampai kolom
      XFD atau ratusan ribu baris kosong) -> dibuang. Isi, rumus, merge, dan
      format di dalam area data tidak disentuh. Makro VBA (.xlsm) tetap utuh.
+  4. styles.xml (cellXfs): format sel kembar (byte-identik) digabung dan yang
+     tak terpakai dibuang, lalu rujukan s=/style= di tiap sheet dinomori ulang.
+  5. sharedStrings.xml: string yang tak lagi dipakai dibuang & string kembar
+     digabung, lalu indeks <v> pada sel t="s" dinomori ulang. Dilewati jika ada
+     pivot cache.
+
+Pembersihan #4 dan #5 selalu diverifikasi dengan "resolve": tiap rujukan pada
+hasil harus menunjuk ke isi <xf>/<si> yang PERSIS sama seperti di file asli;
+kalau tidak, hasil dibatalkan dan file asli tidak disentuh.
 
 Pemakaian:
   python ngresiki_excel.py file1.xlsx file2.xlsm
@@ -22,6 +31,7 @@ Pemakaian:
   python ngresiki_excel.py file.xlsx --dry-run     (hanya laporan, tidak menulis)
   python ngresiki_excel.py file.xlsx --margin 10   (cadangan kolom/baris)
   python ngresiki_excel.py file.xlsx --timpa       (timpa file asli; backup .bak dibuat)
+  python ngresiki_excel.py file.xlsx --tanpa-styles --tanpa-strings
 
 Tutup file di Excel sebelum dijalankan.
 """
@@ -39,6 +49,20 @@ ROW_RE = re.compile(r'<row [^>]*?(?:/>|>.*?</row>)', re.S)
 NAME_RE = re.compile(r'<definedName ([^>]*)>(.*?)</definedName>', re.S)
 REAL_RE = re.compile(r'<v>|<f[ >/]|<is>')
 ROW_NUM_RE = re.compile(r'\br="(\d+)"')
+
+# Elemen di styles.xml / sharedStrings.xml
+XF_RE = re.compile(r'<xf\b[^>]*?/>|<xf\b[^>]*?>.*?</xf>', re.S)
+SI_RE = re.compile(r'<si\b[^>]*?/>|<si\b[^>]*?>.*?</si>', re.S)
+CELLXFS_RE = re.compile(r'<cellXfs\b[^>]*?>.*?</cellXfs>', re.S)
+CELLXFS_OPEN_RE = re.compile(r'<cellXfs\b[^>]*?>')
+SST_OPEN_RE = re.compile(r'<sst\b[^>]*?>')
+
+# Rujukan indeks ke styles.xml / sharedStrings.xml di dalam sheet.
+# PENTING: pola yang dipakai untuk MENGUMPULKAN, MENERAPKAN, dan MEMVERIFIKASI
+# harus sama persis agar urutan kemunculan selalu sejajar.
+RE_STYLE_REF = re.compile(r'(<(?:c|row)\b[^>]*?\bs=")(\d+)(")')
+RE_COL_REF = re.compile(r'(<col\b[^>]*?\bstyle=")(\d+)(")')
+RE_SS_REF = re.compile(r'(<c\b[^>]*?\bt="s"[^>]*?>\s*<v>)(\d+)(</v>)', re.S)
 
 
 def col2n(c):
@@ -122,19 +146,82 @@ def clean_sheet(xml, margin, min_size):
     return new, removed[0]
 
 
-def process(src, dst, margin, min_size, dry):
+def build_remap(items, used):
+    """items: daftar string elemen (<xf>/<si>) berurut sesuai indeks.
+    used: himpunan indeks yang dipakai. Buang yang tak dipakai, gabung yang
+    byte-identik. Kembalikan (remap old->new, kept=daftar elemen baru) atau
+    (None, None) bila ada indeks di luar jangkauan (file rusak)."""
+    remap = {}
+    kept = []
+    canon = {}
+    for old in sorted(used):
+        if old < 0 or old >= len(items):
+            return None, None
+        el = items[old]
+        if el in canon:
+            remap[old] = canon[el]
+        else:
+            new = len(kept)
+            canon[el] = new
+            kept.append(el)
+            remap[old] = new
+    return remap, kept
+
+
+def remap_sheet(xml, style_remap, str_remap):
+    """Terapkan penomoran ulang indeks style & shared-string pada satu sheet."""
+    if style_remap is not None:
+        xml = RE_STYLE_REF.sub(
+            lambda m: m.group(1) + str(style_remap[int(m.group(2))]) + m.group(3), xml)
+        xml = RE_COL_REF.sub(
+            lambda m: m.group(1) + str(style_remap[int(m.group(2))]) + m.group(3), xml)
+    if str_remap is not None:
+        xml = RE_SS_REF.sub(
+            lambda m: m.group(1) + str(str_remap[int(m.group(2))]) + m.group(3), xml)
+    return xml
+
+
+def _refs(pattern, xml):
+    return [int(m.group(2)) for m in pattern.finditer(xml)]
+
+
+def remap_resolves_ok(old_xml, new_xml, xfs_old, xfs_new, str_remap_on,
+                      si_old, si_new, style_remap_on):
+    """Verifikasi: tiap rujukan di new_xml menunjuk ke isi yang sama persis
+    seperti rujukan padanannya di old_xml (struktur sheet belum berubah, jadi
+    urutan kemunculan sejajar 1:1)."""
+    if style_remap_on:
+        for pat in (RE_STYLE_REF, RE_COL_REF):
+            o, n = _refs(pat, old_xml), _refs(pat, new_xml)
+            if len(o) != len(n):
+                return False
+            for a, b in zip(o, n):
+                if a >= len(xfs_old) or b >= len(xfs_new) or xfs_old[a] != xfs_new[b]:
+                    return False
+    if str_remap_on:
+        o, n = _refs(RE_SS_REF, old_xml), _refs(RE_SS_REF, new_xml)
+        if len(o) != len(n):
+            return False
+        for a, b in zip(o, n):
+            if a >= len(si_old) or b >= len(si_new) or si_old[a] != si_new[b]:
+                return False
+    return True
+
+
+def process(src, dst, margin, min_size, dry, do_styles=True, do_strings=True):
     zin = zipfile.ZipFile(src)
     names = zin.namelist()
     log = []
 
     wb = zin.read('xl/workbook.xml').decode('utf8')
 
+    sheet_names = [n for n in names if SHEET_RE.match(n)]
+    sheets_raw = {n: zin.read(n).decode('utf8') for n in sheet_names}
+
     # Kumpulkan semua rumus (sheet + chart) untuk cek pemakaian
     all_f = []
-    for n in names:
-        if SHEET_RE.match(n):
-            x = zin.read(n).decode('utf8', 'ignore')
-            all_f.extend(formulas_of(x))
+    for n in sheet_names:
+        all_f.extend(formulas_of(sheets_raw[n]))
     chart_txt = ''
     for n in names:
         if n.startswith('xl/charts/chart') and n.endswith('.xml'):
@@ -183,8 +270,82 @@ def process(src, dst, margin, min_size, dry):
     n_rm = sum(1 for a, v in dn if '_xlnm.' not in a and re.search(r'name="([^"]+)"', a).group(1) in removable)
     log.append('Defined name: %d -> hapus %d' % (len(dn), n_rm))
 
-    # ---- tulis hasil
+    # ---- styles.xml (cellXfs) & sharedStrings.xml : penomoran ulang global
+    styles_xml = zin.read('xl/styles.xml').decode('utf8') if 'xl/styles.xml' in names else None
+    sst_name = 'xl/sharedStrings.xml'
+    sst_xml = zin.read(sst_name).decode('utf8') if sst_name in names else None
+    has_pivot = any(n.startswith('xl/pivotCache') for n in names)
+
+    # pemakaian indeks (dari sheet asli, sebelum sel kosong dibuang)
+    used_s, used_str = {0}, set()
+    for xml in sheets_raw.values():
+        for m in RE_STYLE_REF.finditer(xml):
+            used_s.add(int(m.group(2)))
+        for m in RE_COL_REF.finditer(xml):
+            used_s.add(int(m.group(2)))
+        for m in RE_SS_REF.finditer(xml):
+            used_str.add(int(m.group(2)))
+
+    style_remap = None
+    new_styles = None
+    xfs_old = xfs_new = []
+    if do_styles and styles_xml:
+        cm = CELLXFS_RE.search(styles_xml)
+        if cm and (not used_s or max(used_s) < len(XF_RE.findall(cm.group(0)))):
+            xfs_old = XF_RE.findall(cm.group(0))
+            if xfs_old:
+                sr, kept = build_remap(xfs_old, used_s)
+                if sr is not None and len(kept) < len(xfs_old):
+                    style_remap, xfs_new = sr, kept
+                    new_open = re.sub(r'count="\d+"', 'count="%d"' % len(kept),
+                                      CELLXFS_OPEN_RE.match(cm.group(0)).group(0))
+                    new_styles = (styles_xml[:cm.start()] + new_open + ''.join(kept)
+                                  + '</cellXfs>' + styles_xml[cm.end():])
+                    log.append('Style (cellXfs): %d -> %d' % (len(xfs_old), len(kept)))
+        elif cm:
+            log.append('Style: dilewati (indeks s= di luar jangkauan cellXfs)')
+
+    str_remap = None
+    new_sst = None
+    si_old = si_new = []
+    if do_strings and sst_xml and not has_pivot:
+        si_old = SI_RE.findall(sst_xml)
+        if si_old and (not used_str or max(used_str) < len(si_old)):
+            sr2, kept2 = build_remap(si_old, used_str)
+            if sr2 is not None and len(kept2) < len(si_old):
+                str_remap, si_new = sr2, kept2
+                om = SST_OPEN_RE.search(sst_xml)
+                open_tag = re.sub(r'uniqueCount="\d+"', 'uniqueCount="%d"' % len(kept2),
+                                  om.group(0))
+                new_sst = sst_xml[:om.start()] + open_tag + ''.join(kept2) + '</sst>'
+                log.append('Shared strings: %d -> %d' % (len(si_old), len(kept2)))
+        elif si_old:
+            log.append('Shared strings: dilewati (indeks t="s" di luar jangkauan)')
+    elif do_strings and sst_xml and has_pivot:
+        log.append('Shared strings: dilewati (ada pivot cache)')
+
+    # ---- bentuk sheet akhir: remap -> verifikasi -> buang sel kosong
     removed_cells = 0
+    final_sheets = {}
+    for n in sheet_names:
+        raw = sheets_raw[n]
+        remapped = remap_sheet(raw, style_remap, str_remap)
+        if (style_remap is not None or str_remap is not None):
+            if not remap_resolves_ok(raw, remapped, xfs_old, xfs_new,
+                                     str_remap is not None, si_old, si_new,
+                                     style_remap is not None):
+                raise ValueError('verifikasi resolve style/shared-string gagal di %s' % n)
+        x2, k = clean_sheet(remapped, margin, min_size)
+        removed_cells += k
+        final_sheets[n] = x2
+
+    # pastikan styles.xml / sharedStrings.xml hasil tetap well-formed
+    if new_styles is not None:
+        ET.fromstring(new_styles.encode('utf8'))
+    if new_sst is not None:
+        ET.fromstring(new_sst.encode('utf8'))
+
+    # ---- tulis hasil
     zout = None if dry else zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED, compresslevel=6)
     for it in zin.infolist():
         n = it.filename
@@ -199,27 +360,24 @@ def process(src, dst, margin, min_size, dry):
             w2 = re.sub(r'<definedNames>.*?</definedNames>', lambda m: rep, wb, flags=re.S)
             if remove_ext:
                 w2 = re.sub(r'<externalReferences>.*?</externalReferences>', '', w2, flags=re.S)
-            # Fix #2: pastikan workbook.xml hasil masih well-formed sebelum ditulis,
-            # supaya file tidak "lolos" verify ZIP tapi gagal dibuka Excel.
+            # Fix #2: pastikan workbook.xml hasil masih well-formed sebelum ditulis.
             try:
                 ET.fromstring(w2.encode('utf8'))
             except ET.ParseError as e:
                 raise ValueError('workbook.xml hasil tidak well-formed: %s' % e)
             data = w2.encode('utf8')
         elif remove_ext and n == 'xl/_rels/workbook.xml.rels':
-            t = data.decode('utf8')
-            t = re.sub(r'<Relationship [^>]*externalLink[^>]*/>', '', t)
-            data = t.encode('utf8')
+            data = re.sub(r'<Relationship [^>]*externalLink[^>]*/>', '',
+                          data.decode('utf8')).encode('utf8')
         elif remove_ext and n == '[Content_Types].xml':
-            t = data.decode('utf8')
-            t = re.sub(r'<Override [^>]*externalLink[^>]*/>', '', t)
-            data = t.encode('utf8')
+            data = re.sub(r'<Override [^>]*externalLink[^>]*/>', '',
+                          data.decode('utf8')).encode('utf8')
+        elif n == 'xl/styles.xml' and new_styles is not None:
+            data = new_styles.encode('utf8')
+        elif n == sst_name and new_sst is not None:
+            data = new_sst.encode('utf8')
         elif SHEET_RE.match(n):
-            x = data.decode('utf8')
-            x2, k = clean_sheet(x, margin, min_size)
-            if k:
-                removed_cells += k
-                data = x2.encode('utf8')
+            data = final_sheets[n].encode('utf8')
         if zout:
             zout.writestr(it, data, compress_type=zipfile.ZIP_DEFLATED)
     if zout:
@@ -229,16 +387,18 @@ def process(src, dst, margin, min_size, dry):
 
 
 def verify(src, dst):
-    """Pastikan jumlah isi sel/rumus per sheet sama dengan file asli,
-    dan workbook.xml hasil masih XML yang valid (well-formed)."""
+    """Pastikan jumlah isi sel/rumus per sheet sama dengan file asli, dan
+    workbook.xml / styles.xml / sharedStrings.xml hasil tetap XML yang valid."""
     a, b = zipfile.ZipFile(src), zipfile.ZipFile(dst)
     if b.testzip() is not None:
         return False, 'ZIP hasil rusak'
-    # Fix #2: well-formedness workbook.xml hasil
-    try:
-        ET.fromstring(b.read('xl/workbook.xml'))
-    except Exception as e:  # noqa
-        return False, 'workbook.xml hasil tidak valid: %s' % e
+    bn = b.namelist()
+    for part in ('xl/workbook.xml', 'xl/styles.xml', 'xl/sharedStrings.xml'):
+        if part in bn:
+            try:
+                ET.fromstring(b.read(part))
+            except Exception as e:  # noqa
+                return False, '%s hasil tidak valid: %s' % (part, e)
     for n in a.namelist():
         if SHEET_RE.match(n):
             x, y = a.read(n), b.read(n)
@@ -247,7 +407,7 @@ def verify(src, dst):
                 cb = len(re.findall(rb'<v>|<f[ >/]|<is>', y))
                 if ca != cb:
                     return False, 'isi sel berbeda di %s (%d vs %d)' % (n, ca, cb)
-    return True, 'OK (isi sel & rumus identik, workbook.xml valid)'
+    return True, 'OK (isi sel & rumus identik, XML inti valid)'
 
 
 def collect(paths, recursive):
@@ -274,7 +434,9 @@ def main():
     ap.add_argument('--dry-run', action='store_true', help='hanya laporan, tidak menulis file')
     ap.add_argument('--margin', type=int, default=6, help='cadangan kolom di luar data (default 6)')
     ap.add_argument('--min-ukuran', type=int, default=100000,
-                    help='hanya bersihkan sheet XML lebih besar dari ini, byte (default 100000)')
+                    help='hanya bersihkan sel kosong pada sheet XML lebih besar dari ini, byte (default 100000)')
+    ap.add_argument('--tanpa-styles', action='store_true', help='jangan rapikan styles.xml (cellXfs)')
+    ap.add_argument('--tanpa-strings', action='store_true', help='jangan rapikan sharedStrings.xml')
     ap.add_argument('--timpa', action='store_true', help='timpa file asli (backup .bak dibuat)')
     args = ap.parse_args()
 
@@ -288,7 +450,8 @@ def main():
         print('=' * 60)
         print(f, '(%s)' % fmt(os.path.getsize(f)))
         try:
-            log = process(f, dst, args.margin, args.min_ukuran, args.dry_run)
+            log = process(f, dst, args.margin, args.min_ukuran, args.dry_run,
+                          do_styles=not args.tanpa_styles, do_strings=not args.tanpa_strings)
             for l in log:
                 print('  -', l)
             if args.dry_run:

@@ -15,10 +15,17 @@ offline. File asli **tidak diubah**; hasil disimpan sebagai `<nama>_bersih.xlsx`
    file eksternal — dihapus, **kecuali** masih dipakai rumus. `Print_Area` dsb. aman.
 3. **Sel kosong yang hanya berisi format** di luar area data (mis. sampai kolom
    XFD atau ratusan ribu baris kosong) — dibuang.
+4. **`styles.xml` (cellXfs)** — format sel kembar (byte-identik) digabung dan yang
+   tak terpakai dibuang, lalu rujukan `s=`/`style=` di tiap sheet dinomori ulang.
+5. **`sharedStrings.xml`** — string yang tak lagi dipakai dibuang dan string
+   kembar digabung, lalu indeks `<v>` pada sel `t="s"` dinomori ulang. Dilewati
+   otomatis bila workbook punya **pivot cache** (ada rujukan yang tak dilacak).
 
 Setiap hasil diverifikasi: jumlah sel berisi/rumus per sheet harus identik dengan
-file asli dan `workbook.xml` harus tetap XML yang valid; kalau tidak, hasil
-dibatalkan dan file asli tidak disentuh.
+file asli, dan `workbook.xml`/`styles.xml`/`sharedStrings.xml` harus tetap XML yang
+valid. Khusus #4 dan #5 ada verifikasi **resolve**: tiap rujukan pada hasil harus
+menunjuk ke isi `<xf>`/`<si>` yang persis sama seperti aslinya. Kalau salah satu
+gagal, hasil dibatalkan dan file asli tidak disentuh.
 
 ## Pemakaian
 
@@ -46,11 +53,16 @@ py ngresiki_excel.py -r D:\Folder\KKP
 | `-r`, `--rekursif` | ikut subfolder |
 | `--dry-run` | hanya laporan, tidak menulis file |
 | `--margin N` | cadangan kolom di luar data (default 6) |
-| `--min-ukuran N` | hanya bersihkan sheet XML lebih besar dari N byte (default 100000) |
+| `--min-ukuran N` | hanya bersihkan **sel kosong** pada sheet XML lebih besar dari N byte (default 100000) |
+| `--tanpa-styles` | jangan rapikan `styles.xml` (cellXfs) |
+| `--tanpa-strings` | jangan rapikan `sharedStrings.xml` |
 | `--timpa` | timpa file asli; backup `.bak` dibuat lebih dulu |
 
 ## Catatan
 
-Bloat pada `styles.xml` (ribuan format duplikat) dan `sharedStrings.xml` (string
-tak terpakai) **belum** ditangani. Kalau sebuah file masih berat setelah
-dibersihkan, sumbernya kemungkinan di situ.
+- Pembersihan `styles.xml` dan `sharedStrings.xml` berjalan tanpa melihat
+  `--min-ukuran` (bloat keduanya bersifat global, bukan per-sheet).
+- Untuk konservatif, hanya **cellXfs** di `styles.xml` yang dirapikan; `fonts`,
+  `fills`, `borders`, `numFmts`, `cellStyleXfs`, dan `dxfs` tidak disentuh.
+- Bila sebuah file berperilaku aneh, coba `--tanpa-styles` dan/atau
+  `--tanpa-strings` untuk mengisolasi.
