@@ -11,11 +11,19 @@ modul ngresiki_excel.
 """
 import os
 import queue
+import sys
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, font as tkfont
 
 import ngresiki_excel as core
+
+
+def resource_path(name):
+    """Lokasi file pendamping, baik saat jalan dari sumber maupun dari .exe
+    PyInstaller (onefile mengekstrak ke sys._MEIPASS)."""
+    base = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, name)
 
 # ---- Palet minimalist (monokrom + satu aksen gelap) -----------------------
 BG = '#FFFFFF'
@@ -72,6 +80,7 @@ class App:
         root.configure(bg=BG)
         root.minsize(680, 560)
         root.geometry('760x640')
+        self._set_icon(root)
 
         base = tkfont.nametofont('TkDefaultFont')
         base.configure(family='Segoe UI', size=10)
@@ -158,6 +167,22 @@ class App:
         self.status.pack(fill='x', side='bottom', pady=(pad, 0))
 
         self.root.after(80, self._drain)
+
+    def _set_icon(self, root):
+        try:
+            ico = resource_path('icon.ico')
+            if os.path.exists(ico):
+                root.iconbitmap(ico)
+                return
+        except tk.TclError:
+            pass
+        try:
+            png = resource_path('icon.png')
+            if os.path.exists(png):
+                self._icon_img = tk.PhotoImage(file=png)
+                root.iconphoto(True, self._icon_img)
+        except tk.TclError:
+            pass
 
     # ---- helper UI --------------------------------------------------------
     def _caption(self, parent, text):

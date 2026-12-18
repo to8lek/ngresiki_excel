@@ -27,11 +27,16 @@ def main():
         '--distpath', os.path.join(HERE, 'dist'),
         '--workpath', os.path.join(HERE, 'build'),
         '--specpath', os.path.join(HERE, 'build'),
-        os.path.join(HERE, 'ngresiki_excel_gui.py'),
     ]
+    # ikon jendela ikut dibundel agar bisa dipasang saat runtime
+    for name in ('icon.ico', 'icon.png'):
+        p = os.path.join(HERE, name)
+        if os.path.exists(p):
+            args += ['--add-data', p + os.pathsep + '.']
     icon = os.path.join(HERE, 'icon.ico')
     if os.path.exists(icon):
         args += ['--icon', icon]
+    args.append(os.path.join(HERE, 'ngresiki_excel_gui.py'))
     print('Menjalankan:', ' '.join(args))
     raise SystemExit(subprocess.call(args, cwd=HERE))
 
