@@ -1,0 +1,14 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Hasil & backup proses
+*_bersih.xlsx
+*_bersih.xlsm
+*.bak
+
+# File sementara Excel
+~$*
