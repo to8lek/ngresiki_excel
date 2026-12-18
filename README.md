@@ -46,6 +46,30 @@ py ngresiki_excel.py -r D:\Folder\KKP
 
 > Tutup file di Excel sebelum dijalankan.
 
+## GUI (aplikasi berjendela)
+
+Antarmuka grafis minimalist tersedia di `ngresiki_excel_gui.py`:
+
+```
+py ngresiki_excel_gui.py
+```
+
+Tambahkan file dan/atau folder, pilih opsi, tekan **Bersihkan**. Pemrosesan
+berjalan di thread terpisah sehingga jendela tidak membeku, dan log tampil
+langsung.
+
+### Membuat .exe
+
+Butuh PyInstaller (`py -m pip install pyinstaller`), lalu:
+
+```
+py build_exe.py
+```
+
+Hasilnya `dist/NgresikiExcel.exe` — satu file, tanpa konsol, tidak perlu Python
+terpasang di komputer tujuan. (Artefak `build/`, `dist/`, dan `*.spec` tidak
+ikut di-commit; unduh `.exe` siap-pakai dari halaman **Releases** bila tersedia.)
+
 ## Opsi
 
 | Opsi | Arti |

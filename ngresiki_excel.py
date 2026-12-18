@@ -410,6 +410,41 @@ def verify(src, dst):
     return True, 'OK (isi sel & rumus identik, XML inti valid)'
 
 
+def run_files(files, margin=6, min_size=100000, dry=False,
+              do_styles=True, do_strings=True, timpa=False, emit=print):
+    """Proses sekumpulan file; laporan dialirkan lewat emit(teks).
+    Dipakai bersama oleh CLI dan GUI."""
+    for f in files:
+        base, ext = os.path.splitext(f)
+        dst = base + '_bersih' + ext
+        emit('=' * 60)
+        emit('%s (%s)' % (f, fmt(os.path.getsize(f))))
+        try:
+            log = process(f, dst, margin, min_size, dry, do_styles, do_strings)
+            for l in log:
+                emit('  - ' + l)
+            if dry:
+                continue
+            ok, msg = verify(f, dst)
+            emit('  - Verifikasi: ' + msg)
+            if not ok:
+                os.remove(dst)
+                emit('  ! Hasil dibatalkan, file asli tidak diubah.')
+                continue
+            emit('  - Hasil: %s (%s)' % (dst, fmt(os.path.getsize(dst))))
+            if timpa:
+                shutil.copy2(f, f + '.bak')
+                shutil.move(dst, f)
+                emit('  - File asli ditimpa; backup: %s.bak' % f)
+        except Exception as e:  # noqa
+            emit('  ! GAGAL: %s' % e)
+            if os.path.exists(dst) and not dry:
+                try:
+                    os.remove(dst)
+                except OSError:
+                    pass
+
+
 def collect(paths, recursive):
     out = []
     for p in paths:
@@ -444,33 +479,9 @@ def main():
     if not files:
         print('Tidak ada file .xlsx/.xlsm ditemukan.')
         return 1
-    for f in files:
-        base, ext = os.path.splitext(f)
-        dst = base + '_bersih' + ext
-        print('=' * 60)
-        print(f, '(%s)' % fmt(os.path.getsize(f)))
-        try:
-            log = process(f, dst, args.margin, args.min_ukuran, args.dry_run,
-                          do_styles=not args.tanpa_styles, do_strings=not args.tanpa_strings)
-            for l in log:
-                print('  -', l)
-            if args.dry_run:
-                continue
-            ok, msg = verify(f, dst)
-            print('  - Verifikasi:', msg)
-            if not ok:
-                os.remove(dst)
-                print('  ! Hasil dibatalkan, file asli tidak diubah.')
-                continue
-            print('  - Hasil: %s (%s)' % (dst, fmt(os.path.getsize(dst))))
-            if args.timpa:
-                shutil.copy2(f, f + '.bak')
-                shutil.move(dst, f)
-                print('  - File asli ditimpa; backup: %s.bak' % f)
-        except Exception as e:  # noqa
-            print('  ! GAGAL:', e)
-            if os.path.exists(dst) and not args.dry_run:
-                os.remove(dst)
+    run_files(files, margin=args.margin, min_size=args.min_ukuran, dry=args.dry_run,
+              do_styles=not args.tanpa_styles, do_strings=not args.tanpa_strings,
+              timpa=args.timpa, emit=print)
     return 0
 
 

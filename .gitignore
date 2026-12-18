@@ -12,3 +12,8 @@ venv/
 
 # File sementara Excel
 ~$*
+
+# Artefak build PyInstaller
+build/
+dist/
+*.spec
