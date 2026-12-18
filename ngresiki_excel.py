@@ -230,44 +230,70 @@ def process(src, dst, margin, min_size, dry, do_styles=True, do_strings=True):
     # abaikan teks di dalam tanda kutip (string literal & nama sheet) agar tidak salah deteksi
     f_text_names = re.sub(r"&quot;.*?&quot;|\"[^\"\n]*\"|'[^'\n]*'", ' ', f_text)
 
-    # ---- link eksternal
+    # ---- link eksternal & defined name (saling terkait) ----
+    ext_re = re.compile(r'\[\d+\]')
     ext_files = [n for n in names if re.match(r'xl/externalLinks/[^/]+\.xml$', n)]
-    ext_used = bool(re.search(r'\[\d+\]', f_text)) or bool(re.search(r'\[\d+\]', chart_txt))
-    remove_ext = bool(ext_files) and not ext_used
-    # link eksternal dipertahankan HANYA kalau file-nya ada DAN masih dipakai
-    ext_kept = bool(ext_files) and ext_used
-    if ext_files and ext_used:
-        log.append('PERINGATAN: rumus/chart masih memakai link eksternal -> link DIPERTAHANKAN.')
-    elif ext_files:
-        log.append('Link eksternal dihapus: %d' % len(ext_files))
+    ext_in_formula = bool(ext_re.search(f_text)) or bool(ext_re.search(chart_txt))
 
-    # ---- defined name
-    dn = NAME_RE.findall(wb)
-    bad = {}
-    for attrs, val in dn:
-        if '_xlnm.' in attrs:
-            continue
-        nm = re.search(r'name="([^"]+)"', attrs).group(1)
-        is_bad = '#REF' in val or '#N/A' in val or bool(re.search(r'\[\d+\]', val))
-        # Hanya kalau link eksternal benar-benar dipertahankan (ada & dipakai)
-        # nama yang menunjuk ke link itu jangan dihapus. Nama yatim yang menunjuk
-        # ke [n] padahal tidak ada file externalLinks tetap dianggap rusak (fix #5).
-        if is_bad and ext_kept and re.search(r'\[\d+\]', val):
-            is_bad = False
-        if is_bad:
-            bad[nm] = True
-    still_used = set()
-    for nm in bad:
+    dn = NAME_RE.findall(wb)  # daftar (attrs, val) urut dokumen
+
+    def _name(attrs):
+        return re.search(r'name="([^"]+)"', attrs).group(1)
+
+    # Token identifier yang muncul di rumus (sekali jalan) sebagai saringan cepat:
+    # mayoritas nama (ratusan ribu nama eksternal unik) langsung ditolak lewat
+    # pengecekan keanggotaan O(1). Hanya nama yang benar-benar muncul sebagai token
+    # yang dikonfirmasi dengan regex presisi (menghindari salah-cocok dengan
+    # referensi kolom/sel untuk nama pendek, mis. "B" pada $B$5 atau B:B).
+    formula_tokens = set(re.findall(r"[A-Za-z_\\][\w.\\?]*", f_text_names))
+
+    def _used_in_formula(nm):
+        if nm not in formula_tokens:
+            return False
         if len(nm) <= 3 and nm.isalpha():
             pat = r'(?<![\w.!\'"$:])' + re.escape(nm) + r'(?![\w.(!\'"$:])'
         else:
             pat = r'(?<![\w.$])' + re.escape(nm) + r'(?![\w.($])'
-        if re.search(pat, f_text_names):
-            still_used.add(nm)
-    removable = {n for n in bad if n not in still_used}
+        return bool(re.search(pat, f_text_names))
+
+    # Kalau ada nama (non-builtin) yang menunjuk [n] DAN benar-benar dipakai rumus,
+    # berarti link eksternal itu masih dipakai secara transitif -> jangan dihapus.
+    ext_used_transitive = any('_xlnm.' not in a and ext_re.search(v) and _used_in_formula(_name(a))
+                              for a, v in dn)
+    ext_used = ext_in_formula or ext_used_transitive
+    remove_ext = bool(ext_files) and not ext_used
+    # Link eksternal BENAR-BENAR ada di output hanya kalau file-nya ada & tidak dihapus.
+    ext_kept = bool(ext_files) and not remove_ext
+    if ext_files and not remove_ext:
+        log.append('PERINGATAN: link eksternal masih dipakai -> link DIPERTAHANKAN.')
+    elif ext_files:
+        log.append('Link eksternal dihapus: %d' % len(ext_files))
+
+    # Tentukan nama yang dibuang, PER-ELEMEN (urut dokumen, sejajar dgn finditer).
+    still_used = set()
+    drop_flags = []
+    n_rm = 0
+    for a, v in dn:
+        refs_ext = bool(ext_re.search(v))
+        if refs_ext and not ext_kept:
+            # nama menunjuk [n] tapi link-nya tidak ada di output (dihapus atau yatim)
+            # -> pasti menggantung -> buang. Berlaku juga untuk _xlnm.* (_FilterDatabase).
+            drop = True
+        elif '_xlnm.' in a:
+            # built-in lain dibiarkan (mis. #REF!/#N/A bawaan yang ditoleransi Excel)
+            drop = False
+        else:
+            nm = _name(a)
+            is_bad = ('#REF' in v or '#N/A' in v)  # refs_ext sudah ditangani di atas
+            if is_bad and _used_in_formula(nm):
+                still_used.add(nm)
+                is_bad = False
+            drop = is_bad
+        drop_flags.append(drop)
+        n_rm += drop
     if still_used:
-        log.append('Nama rusak yang masih dipakai rumus (dipertahankan): %s' % ', '.join(sorted(still_used)[:10]))
-    n_rm = sum(1 for a, v in dn if '_xlnm.' not in a and re.search(r'name="([^"]+)"', a).group(1) in removable)
+        log.append('Nama rusak yang masih dipakai rumus (dipertahankan): %s'
+                   % ', '.join(sorted(still_used)[:10]))
     log.append('Defined name: %d -> hapus %d' % (len(dn), n_rm))
 
     # ---- styles.xml (cellXfs) & sharedStrings.xml : penomoran ulang global
@@ -353,9 +379,8 @@ def process(src, dst, margin, min_size, dry, do_styles=True, do_strings=True):
             continue
         data = zin.read(n)
         if n == 'xl/workbook.xml':
-            kept = [m.group(0) for m in NAME_RE.finditer(wb)
-                    if re.search(r'name="([^"]+)"', m.group(1)).group(1) not in removable
-                    or '_xlnm.' in m.group(1)]
+            kept = [m.group(0) for m, drop in zip(NAME_RE.finditer(wb), drop_flags)
+                    if not drop]
             rep = '<definedNames>' + ''.join(kept) + '</definedNames>' if kept else ''
             w2 = re.sub(r'<definedNames>.*?</definedNames>', lambda m: rep, wb, flags=re.S)
             if remove_ext:
@@ -399,6 +424,13 @@ def verify(src, dst):
                 ET.fromstring(b.read(part))
             except Exception as e:  # noqa
                 return False, '%s hasil tidak valid: %s' % (part, e)
+    # Penjaga: kalau semua externalLinks dibuang, tidak boleh ada defined name
+    # yang masih menunjuk [n] (akan dianggap "named range rusak" oleh Excel).
+    if 'xl/workbook.xml' in bn and not any(n.startswith('xl/externalLinks/') for n in bn):
+        wbb = b.read('xl/workbook.xml').decode('utf8', 'ignore')
+        for m in re.finditer(r'<definedName\b[^>]*>(.*?)</definedName>', wbb, re.S):
+            if re.search(r'\[\d+\]', m.group(1)):
+                return False, 'defined name masih menunjuk link eksternal terhapus: %s' % m.group(1)[:60]
     for n in a.namelist():
         if SHEET_RE.match(n):
             x, y = a.read(n), b.read(n)
