@@ -19,6 +19,63 @@ from tkinter import filedialog, messagebox, font as tkfont
 import ngresiki_excel as core
 
 
+def enable_file_drop(root, on_drop):
+    """Aktifkan seret-dan-lepas file ke jendela di Windows lewat Win32 (ctypes,
+    pustaka standar -- tanpa tkinterdnd2). on_drop(paths) dipanggil di thread Tk,
+    jadi aman menyentuh widget. Diam-diam no-op di OS lain atau bila gagal."""
+    if sys.platform != 'win32':
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        WM_DROPFILES = 0x0233
+        GWL_WNDPROC = -4
+        shell32, user32 = ctypes.windll.shell32, ctypes.windll.user32
+
+        LONG_PTR = ctypes.c_longlong if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_long
+        WNDPROC = ctypes.WINFUNCTYPE(LONG_PTR, wintypes.HWND, ctypes.c_uint,
+                                     wintypes.WPARAM, wintypes.LPARAM)
+        setfn = getattr(user32, 'SetWindowLongPtrW', user32.SetWindowLongW)
+        setfn.restype = LONG_PTR
+        setfn.argtypes = [wintypes.HWND, ctypes.c_int, WNDPROC]
+        callfn = user32.CallWindowProcW
+        callfn.restype = LONG_PTR
+        callfn.argtypes = [LONG_PTR, wintypes.HWND, ctypes.c_uint,
+                           wintypes.WPARAM, wintypes.LPARAM]
+        shell32.DragQueryFileW.argtypes = [wintypes.HANDLE, wintypes.UINT,
+                                           wintypes.LPWSTR, wintypes.UINT]
+
+        hwnd = root.winfo_id()
+        old_proc = [0]
+
+        def handler(hWnd, msg, wParam, lParam):
+            if msg == WM_DROPFILES:
+                try:
+                    count = shell32.DragQueryFileW(wParam, 0xFFFFFFFF, None, 0)
+                    paths = []
+                    for i in range(count):
+                        ln = shell32.DragQueryFileW(wParam, i, None, 0)
+                        buf = ctypes.create_unicode_buffer(ln + 1)
+                        shell32.DragQueryFileW(wParam, i, buf, ln + 1)
+                        paths.append(buf.value)
+                    shell32.DragFinish(wParam)
+                    if paths:
+                        on_drop(paths)
+                except Exception:  # noqa
+                    pass
+                return 0
+            return callfn(old_proc[0], hWnd, msg, wParam, lParam)
+
+        new_proc = WNDPROC(handler)
+        old_proc[0] = setfn(hwnd, GWL_WNDPROC, new_proc)
+        shell32.DragAcceptFiles(hwnd, True)
+        # jaga agar callback tidak di-GC selama jendela hidup
+        root._dnd_proc = new_proc
+        return True
+    except Exception:  # noqa
+        return False
+
+
 def resource_path(name):
     """Lokasi file pendamping, baik saat jalan dari sumber maupun dari .exe
     PyInstaller (onefile mengekstrak ke sys._MEIPASS)."""
@@ -119,6 +176,9 @@ class App:
 
         row = tk.Frame(card, bg=SURFACE)
         row.pack(fill='x', padx=10, pady=(0, 10))
+        self.drop_hint = tk.Label(row, text='Tambahkan:', font=self.f_sub,
+                                  bg=SURFACE, fg=MUTED, anchor='w')
+        self.drop_hint.pack(side='left', padx=(0, 8))
         FlatButton(row, '+ File', self.add_files).pack(side='left')
         FlatButton(row, '+ Folder', self.add_folder).pack(side='left', padx=(8, 0))
         FlatButton(row, 'Kosongkan', self.clear_items).pack(side='left', padx=(8, 0))
@@ -175,6 +235,9 @@ class App:
         self.status.pack(fill='x', side='bottom', pady=(pad, 0))
 
         self.root.after(80, self._drain)
+        # Seret-dan-lepas file/folder ke jendela (Windows; no-op di OS lain).
+        if enable_file_drop(root, self._on_drop):
+            self.drop_hint.config(text='Seret & lepas file/folder ke sini, atau:')
 
     def _set_icon(self, root):
         try:
@@ -219,6 +282,19 @@ class App:
         if d and d not in self.items:
             self.items.append(d)
         self._refresh()
+
+    def _on_drop(self, paths):
+        """File/folder diseret ke jendela (dipanggil di thread Tk)."""
+        added = 0
+        for p in paths:
+            p = os.path.normpath(p)
+            if (os.path.isdir(p) or p.lower().endswith(('.xlsx', '.xlsm', '.xltx', '.xltm'))) \
+                    and p not in self.items:
+                self.items.append(p)
+                added += 1
+        self._refresh()
+        if added:
+            self.status.config(text='%d item ditambah (seret-lepas).' % added)
 
     def clear_items(self):
         self.items.clear()

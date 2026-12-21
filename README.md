@@ -87,9 +87,13 @@ Antarmuka grafis minimalist tersedia di `ngresiki_excel_gui.py`:
 py ngresiki_excel_gui.py
 ```
 
-Tambahkan file dan/atau folder, pilih opsi, tekan **Bersihkan**. Pemrosesan
-berjalan di thread terpisah sehingga jendela tidak membeku, dan log tampil
-langsung.
+Tambahkan file dan/atau folder (lewat tombol **+ File** / **+ Folder**, atau
+**seret-dan-lepas** langsung ke jendela di Windows), pilih opsi, tekan
+**Bersihkan** atau **Diagnosa**. Pemrosesan berjalan di thread terpisah sehingga
+jendela tidak membeku, dan log tampil langsung.
+
+> Seret-dan-lepas memakai Win32 (`ctypes`) — tetap tanpa dependensi non-standar;
+> di luar Windows fitur ini otomatis nonaktif tanpa memengaruhi tombol.
 
 ### Membuat .exe
 
