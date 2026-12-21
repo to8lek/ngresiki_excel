@@ -134,21 +134,25 @@ def clean_sheet(xml, margin, min_size):
     def fix_row(m):
         rt = m.group(0)
         mm = ROW_NUM_RE.search(rt)
-        if mm is None:
-            # baris tanpa atribut r (nomor baris implisit dari posisi):
-            # jangan buang seluruh baris -- cukup rapikan sel format di luar kolom.
-            return CELL_RE.sub(fix_cell, rt)
-        rn = int(mm.group(1))
-        if rn > lim_r and not REAL_RE.search(rt):
-            removed[0] += len(CELL_RE.findall(rt)) or 1
-            return ''
-        rt = CELL_RE.sub(fix_cell, rt)
-        return re.sub(r' spans="[^"]*"', '', rt, count=1)
+        if mm is not None:
+            rn = int(mm.group(1))
+            if rn > lim_r and not REAL_RE.search(rt):
+                removed[0] += len(CELL_RE.findall(rt)) or 1
+                return ''
+        # baris tanpa atribut r: nomor implisit dari posisi -- jangan buang
+        # seluruhnya, cukup rapikan sel format di luar kolom.
+        before = removed[0]
+        rt2 = CELL_RE.sub(fix_cell, rt)
+        if removed[0] != before:
+            # hanya baris yang benar-benar berubah yang 'spans'-nya ikut dibuang
+            # (bisa jadi usang setelah sel dibuang); baris lain dibiarkan apa adanya.
+            rt2 = re.sub(r' spans="[^"]*"', '', rt2, count=1)
+        return rt2
 
     new = ROW_RE.sub(fix_row, xml)
     if not removed[0]:
         return xml, 0
-    new = re.sub(r'<dimension ref="[^"]*"/>',
+    new = re.sub(r'<dimension ref="[^"]*"\s*/>',
                  '<dimension ref="A1:%s%d"/>' % (n2col(max_c), max_r), new, count=1)
     return new, removed[0]
 
@@ -234,15 +238,28 @@ def process(src, dst, margin, min_size, dry, do_styles=True, do_strings=True):
         if n.startswith('xl/charts/chart') and n.endswith('.xml'):
             chart_txt += zin.read(n).decode('utf8', 'ignore')
     f_text = '\n'.join(all_f)
+
+    dn = NAME_RE.findall(wb)  # daftar (attrs, val) urut dokumen
+
+    # Korpus untuk cek "nama masih dipakai": selain rumus sel, sertakan juga
+    # rumus chart dan conditional formatting / data validation (<formula...>),
+    # tempat defined name juga bisa dirujuk. Memperluas ke dua sumber ini hanya
+    # menambah recall dari sumber rumus yang SAH -> paling banter MEMPERTAHANKAN
+    # nama (aman), tak pernah membuat nama terpakai jadi terbuang. (saran #3)
+    # CATATAN: nilai antar-defined-name TIDAK disertakan -- ribuan nama "mati"
+    # eksternal saling merujuk, sehingga akan salah menyimpulkan link eksternal
+    # masih dipakai dan membatalkan pembersihan.
+    cf_dv = []
+    for sx in sheets_raw.values():
+        cf_dv.extend(re.findall(r'<formula[^>]*>([^<]*)</formula[^>]*>', sx))
+    name_use_text = '\n'.join([f_text, chart_txt, '\n'.join(cf_dv)])
     # abaikan teks di dalam tanda kutip (string literal & nama sheet) agar tidak salah deteksi
-    f_text_names = re.sub(r"&quot;.*?&quot;|\"[^\"\n]*\"|'[^'\n]*'", ' ', f_text)
+    f_text_names = re.sub(r"&quot;.*?&quot;|\"[^\"\n]*\"|'[^'\n]*'", ' ', name_use_text)
 
     # ---- link eksternal & defined name (saling terkait) ----
     ext_re = re.compile(r'\[\d+\]')
     ext_files = [n for n in names if re.match(r'xl/externalLinks/[^/]+\.xml$', n)]
     ext_in_formula = bool(ext_re.search(f_text)) or bool(ext_re.search(chart_txt))
-
-    dn = NAME_RE.findall(wb)  # daftar (attrs, val) urut dokumen
 
     def _name(attrs):
         return re.search(r'name="([^"]+)"', attrs).group(1)
