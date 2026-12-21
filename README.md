@@ -27,12 +27,35 @@ valid. Khusus #4 dan #5 ada verifikasi **resolve**: tiap rujukan pada hasil haru
 menunjuk ke isi `<xf>`/`<si>` yang persis sama seperti aslinya. Kalau salah satu
 gagal, hasil dibatalkan dan file asli tidak disentuh.
 
+## Diagnosa (rinci & klasifikasi penyebab lambat)
+
+Sebelum membersihkan, Anda bisa **mendiagnosa** apa yang membuat file berat/lambat.
+Mode ini hanya membaca (tidak menulis apa pun) lalu menampilkan:
+
+- **komponen internal terbesar** (sheet/styles/link eksternal/gambar/...), dan
+- daftar **temuan terklasifikasi** menurut dampak (`TINGGI`/`SEDANG`/`RENDAH`/`INFO`)
+  beserta apakah **bisa dibersihkan tool ini**, perlu **perbaikan manual** di Excel,
+  atau **belum didukung**.
+
+```
+python ngresiki_excel.py file.xlsx --diagnosa
+```
+
+Angka "bisa dibersihkan" mengikuti logika pembersihan yang sama persis, sehingga
+cocok dengan yang akan dibuang tombol **Bersihkan**. Yang terdeteksi antara lain:
+sel kosong berformat, defined name rusak, link eksternal mati, bloat
+`styles.xml`/`sharedStrings.xml`, rumus volatile (`NOW`/`TODAY`/`OFFSET`/`INDIRECT`
+dsb.), referensi seluruh kolom (`A:A`), conditional formatting berlebih, merge cell,
+`calcChain.xml`, pivot cache, gambar, dan `printerSettings`. Di GUI, tersedia tombol
+**Diagnosa** di samping **Bersihkan**.
+
 ## Pemakaian
 
 ```
 python ngresiki_excel.py file1.xlsx file2.xlsm
 python ngresiki_excel.py D:\Folder\KKP          # semua xlsx/xlsm di folder
 python ngresiki_excel.py -r D:\Folder\KKP       # termasuk subfolder
+python ngresiki_excel.py file.xlsx --diagnosa   # rinci & klasifikasi penyebab lambat (read-only)
 python ngresiki_excel.py file.xlsx --dry-run    # hanya laporan, tidak menulis
 python ngresiki_excel.py file.xlsx --margin 10  # cadangan kolom/baris
 python ngresiki_excel.py file.xlsx --timpa      # timpa file asli (backup .bak dibuat)
@@ -75,6 +98,7 @@ ikut di-commit; unduh `.exe` siap-pakai dari halaman **Releases** bila tersedia.
 | Opsi | Arti |
 |------|------|
 | `-r`, `--rekursif` | ikut subfolder |
+| `--diagnosa`, `--analisis` | hanya diagnosa: rinci & klasifikasi penyebab lambat/bloat (read-only) |
 | `--dry-run` | hanya laporan, tidak menulis file |
 | `--margin N` | cadangan kolom di luar data (default 6) |
 | `--min-ukuran N` | hanya bersihkan **sel kosong** pada sheet XML lebih besar dari N byte (default 100000) |

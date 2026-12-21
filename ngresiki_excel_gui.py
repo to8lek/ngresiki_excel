@@ -39,6 +39,7 @@ ACCENT_DISABLED = '#A1A1AA'
 LOG_BG = '#FAFAFA'
 OK = '#15803D'
 ERR = '#B91C1C'
+WARN = '#B45309'
 
 
 class FlatButton(tk.Button):
@@ -142,6 +143,8 @@ class App:
         act.pack(fill='x', pady=(0, 14))
         self.btn_run = FlatButton(act, 'Bersihkan', self.start, primary=True)
         self.btn_run.pack(side='left')
+        self.btn_diag = FlatButton(act, 'Diagnosa', self.start_diag)
+        self.btn_diag.pack(side='left', padx=(8, 0))
         self.btn_clearlog = FlatButton(act, 'Bersihkan Log', self.clear_log)
         self.btn_clearlog.pack(side='right')
 
@@ -159,6 +162,7 @@ class App:
         self.log.config(yscrollcommand=lsb.set)
         self.log.tag_config('ok', foreground=OK)
         self.log.tag_config('err', foreground=ERR)
+        self.log.tag_config('warn', foreground=WARN)
         self.log.tag_config('muted', foreground=MUTED)
 
         # Status bar
@@ -234,12 +238,15 @@ class App:
 
     def _append(self, text):
         tag = ()
-        if text.lstrip().startswith('!') or 'GAGAL' in text or 'dibatalkan' in text:
+        if text.lstrip().startswith('!') or 'GAGAL' in text or 'dibatalkan' in text \
+                or '[TINGGI]' in text:
             tag = ('err',)
+        elif '[SEDANG]' in text:
+            tag = ('warn',)
         elif 'Verifikasi: OK' in text or text.strip().startswith('Hasil:') \
                 or 'Hasil:' in text:
             tag = ('ok',)
-        elif text.startswith('='):
+        elif text.startswith('=') or text.startswith('DIAGNOSA:'):
             tag = ('muted',)
         self.log.config(state='normal')
         self.log.insert('end', text + '\n', tag)
@@ -259,6 +266,12 @@ class App:
         self.root.after(80, self._drain)
 
     def start(self):
+        self._launch(diagnose=False)
+
+    def start_diag(self):
+        self._launch(diagnose=True)
+
+    def _launch(self, diagnose):
         if self.running:
             return
         if not self.items:
@@ -269,7 +282,7 @@ class App:
             messagebox.showinfo('Ngresiki Excel',
                                 'Tidak ada file .xlsx/.xlsm pada pilihan itu.')
             return
-        if self.v_timpa.get():
+        if not diagnose and self.v_timpa.get():
             if not messagebox.askyesno(
                     'Konfirmasi timpa',
                     'Mode "Timpa file asli" akan menimpa %d file asli '
@@ -278,11 +291,15 @@ class App:
 
         self.running = True
         self._set_controls(False)
-        self.status.config(text='Memproses %d file...' % len(files))
-        opts = dict(margin=6, min_size=100000, dry=self.v_dry.get(),
-                    do_styles=self.v_styles.get(), do_strings=self.v_strings.get(),
-                    timpa=self.v_timpa.get())
-        t = threading.Thread(target=self._worker, args=(files, opts), daemon=True)
+        if diagnose:
+            self.status.config(text='Mendiagnosa %d file...' % len(files))
+            t = threading.Thread(target=self._worker_diag, args=(files,), daemon=True)
+        else:
+            self.status.config(text='Memproses %d file...' % len(files))
+            opts = dict(margin=6, min_size=100000, dry=self.v_dry.get(),
+                        do_styles=self.v_styles.get(), do_strings=self.v_strings.get(),
+                        timpa=self.v_timpa.get())
+            t = threading.Thread(target=self._worker, args=(files, opts), daemon=True)
         t.start()
 
     def _worker(self, files, opts):
@@ -295,6 +312,16 @@ class App:
             self.emit('Selesai.')
             self.q.put('__DONE__')
 
+    def _worker_diag(self, files):
+        try:
+            core.run_analyze(files, emit=self.emit)
+        except Exception as e:  # noqa
+            self.emit('  ! GAGAL (tak terduga): %s' % e)
+        finally:
+            self.emit('=' * 60)
+            self.emit('Diagnosa selesai.')
+            self.q.put('__DONE__')
+
     def _finish(self):
         self.running = False
         self._set_controls(True)
@@ -302,6 +329,7 @@ class App:
 
     def _set_controls(self, on):
         self.btn_run.set_enabled(on)
+        self.btn_diag.set_enabled(on)
 
 
 def main():

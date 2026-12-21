@@ -28,6 +28,7 @@ Pemakaian:
   python ngresiki_excel.py file1.xlsx file2.xlsm
   python ngresiki_excel.py D:\\Folder\\KKP          (semua xlsx/xlsm di folder)
   python ngresiki_excel.py -r D:\\Folder\\KKP       (termasuk subfolder)
+  python ngresiki_excel.py file.xlsx --diagnosa    (rinci & klasifikasi penyebab lambat, tidak menulis)
   python ngresiki_excel.py file.xlsx --dry-run     (hanya laporan, tidak menulis)
   python ngresiki_excel.py file.xlsx --margin 10   (cadangan kolom/baris)
   python ngresiki_excel.py file.xlsx --timpa       (timpa file asli; backup .bak dibuat)
@@ -63,6 +64,12 @@ SST_OPEN_RE = re.compile(r'<sst\b[^>]*?>')
 RE_STYLE_REF = re.compile(r'(<(?:c|row)\b[^>]*?\bs=")(\d+)(")')
 RE_COL_REF = re.compile(r'(<col\b[^>]*?\bstyle=")(\d+)(")')
 RE_SS_REF = re.compile(r'(<c\b[^>]*?\bt="s"[^>]*?>\s*<v>)(\d+)(</v>)', re.S)
+
+# Deteksi untuk diagnosa (analisis penyebab lambat/bloat)
+VOLATILE_RE = re.compile(
+    r'\b(NOW|TODAY|RAND|RANDBETWEEN|RANDARRAY|OFFSET|INDIRECT|CELL|INFO)\s*\(', re.I)
+WHOLECOL_RE = re.compile(r'(?<![\w.$:])\$?[A-Z]{1,3}:\$?[A-Z]{1,3}(?![\w.$:(])')
+SEV_ORDER = {'TINGGI': 0, 'SEDANG': 1, 'RENDAH': 2, 'INFO': 3}
 
 
 def col2n(c):
@@ -442,6 +449,254 @@ def verify(src, dst):
     return True, 'OK (isi sel & rumus identik, XML inti valid)'
 
 
+def analyze(src, margin=6):
+    """Diagnosa read-only: deteksi & klasifikasi penyebab file lambat/berat.
+    Kembalikan (findings, components, total_uncompressed).
+    findings: daftar dict {sev, kat, detail, fix}.
+      sev  : TINGGI/SEDANG/RENDAH/INFO (perkiraan dampak ke kecepatan/ukuran)
+      fix  : 'ya' (bisa dibersihkan tool ini) | 'sebagian' | 'belum' (usulan) |
+             'tidak' (perlu perbaikan manual di Excel)
+    File asli tidak disentuh sama sekali."""
+    zin = zipfile.ZipFile(src)
+    names = zin.namelist()
+    infos = {it.filename: it for it in zin.infolist()}
+    total_unc = sum(it.file_size for it in zin.infolist()) or 1
+    components = sorted(((it.filename, it.file_size) for it in zin.infolist()),
+                        key=lambda t: -t[1])
+    findings = []
+
+    def add(sev, kat, detail, fix):
+        findings.append({'sev': sev, 'kat': kat, 'detail': detail, 'fix': fix})
+
+    def by_count(n, hi, mid):
+        return 'TINGGI' if n > hi else ('SEDANG' if n > mid else 'RENDAH')
+
+    sheet_names = [n for n in names if SHEET_RE.match(n)]
+    sheets_raw = {n: zin.read(n).decode('utf8', 'ignore') for n in sheet_names}
+    wb = zin.read('xl/workbook.xml').decode('utf8', 'ignore') \
+        if 'xl/workbook.xml' in names else ''
+
+    # ---- sel kosong berformat (pakai clean_sheet tanpa gerbang ukuran) ----
+    tot_empty = 0
+    worst = []
+    for n in sheet_names:
+        _, k = clean_sheet(sheets_raw[n], margin, 0)
+        if k:
+            tot_empty += k
+            worst.append((k, n))
+    if tot_empty:
+        worst.sort(reverse=True)
+        top = ', '.join('%s (%s sel)' % (os.path.basename(s), format(k, ','))
+                        for k, s in worst[:3])
+        add(by_count(tot_empty, 100000, 5000), 'Sel kosong berformat',
+            'sekitar %s sel kosong berformat di luar area data pada %d sheet. '
+            'Terburuk: %s' % (format(tot_empty, ','), len(worst), top), 'ya')
+
+    # ---- pemakaian indeks style & shared-string (untuk hitung sampah) ----
+    used_s, used_str = {0}, set()
+    for xml in sheets_raw.values():
+        for m in RE_STYLE_REF.finditer(xml):
+            used_s.add(int(m.group(2)))
+        for m in RE_COL_REF.finditer(xml):
+            used_s.add(int(m.group(2)))
+        for m in RE_SS_REF.finditer(xml):
+            used_str.add(int(m.group(2)))
+
+    if 'xl/styles.xml' in names:
+        sx = zin.read('xl/styles.xml').decode('utf8', 'ignore')
+        cm = CELLXFS_RE.search(sx)
+        if cm:
+            xfs = XF_RE.findall(cm.group(0))
+            us = set(u for u in used_s if 0 <= u < len(xfs))
+            _, kept = build_remap(xfs, us)
+            waste = (len(xfs) - len(kept)) if kept is not None else 0
+            if waste > 0:
+                add(by_count(waste, 20000, 1000), 'Style sel (cellXfs)',
+                    '%s format sel, hanya %s terpakai -> %s bisa dibuang'
+                    % (format(len(xfs), ','), format(len(kept), ','),
+                       format(waste, ',')), 'ya')
+
+    if 'xl/sharedStrings.xml' in names:
+        has_pivot = any(n.startswith('xl/pivotCache') for n in names)
+        ss = zin.read('xl/sharedStrings.xml').decode('utf8', 'ignore')
+        sis = SI_RE.findall(ss)
+        us = set(u for u in used_str if 0 <= u < len(sis))
+        _, kept = build_remap(sis, us)
+        waste = (len(sis) - len(kept)) if kept is not None else 0
+        if waste > 0:
+            note = '' if not has_pivot else ' (ADA pivot cache -> dilewati demi aman)'
+            add(by_count(waste, 20000, 1000), 'Shared strings',
+                '%s entri teks, %s terpakai -> %s bisa dibuang%s'
+                % (format(len(sis), ','), format(len(kept), ','),
+                   format(waste, ','), note),
+                'ya' if not has_pivot else 'tidak')
+
+    # ---- kumpulkan rumus (sheet + chart) untuk cek pemakaian & volatilitas ----
+    all_f = []
+    for xml in sheets_raw.values():
+        all_f.extend(formulas_of(xml))
+    chart_txt = ''
+    for n in names:
+        if n.startswith('xl/charts/chart') and n.endswith('.xml'):
+            ct = zin.read(n).decode('utf8', 'ignore')
+            chart_txt += ct
+            all_f.extend(formulas_of(ct))
+    ftext = '\n'.join(all_f)
+
+    # ---- defined name rusak & link eksternal ----
+    # Hitung "droppable" PERSIS seperti process() agar angka "bisa dibersihkan"
+    # sama dengan yang akan dibuang tombol Bersihkan: nama #REF!/#N/A yang masih
+    # dipakai rumus dipertahankan, begitu pula nama ber-[n] bila link eksternal
+    # ternyata masih dipakai (ext_kept).
+    ext_re = re.compile(r'\[\d+\]')
+    ext_files = [n for n in names if re.match(r'xl/externalLinks/[^/]+\.xml$', n)]
+    dn = NAME_RE.findall(wb)
+    f_names = re.sub(r"&quot;.*?&quot;|\"[^\"\n]*\"|'[^'\n]*'", ' ', ftext)
+    tokens = set(re.findall(r"[A-Za-z_\\][\w.\\?]*", f_names))
+
+    def _nm(attrs):
+        m = re.search(r'name="([^"]+)"', attrs)
+        return m.group(1) if m else ''
+
+    def _used(nm):
+        if nm not in tokens:
+            return False
+        if len(nm) <= 3 and nm.isalpha():
+            pat = r'(?<![\w.!\'"$:])' + re.escape(nm) + r'(?![\w.(!\'"$:])'
+        else:
+            pat = r'(?<![\w.$])' + re.escape(nm) + r'(?![\w.($])'
+        return bool(re.search(pat, f_names))
+
+    ext_in_formula = bool(ext_re.search(ftext)) or bool(ext_re.search(chart_txt))
+    ext_used_trans = any('_xlnm.' not in a and ext_re.search(v) and _used(_nm(a))
+                         for a, v in dn)
+    ext_kept = bool(ext_files) and (ext_in_formula or ext_used_trans)
+
+    droppable = tolerated = 0
+    for a, v in dn:
+        if ext_re.search(v):
+            drop = not ext_kept
+        elif '_xlnm.' in a:
+            drop = False
+            if '#REF' in v or '#N/A' in v:
+                tolerated += 1
+        else:
+            drop = ('#REF' in v or '#N/A' in v) and not _used(_nm(a))
+        droppable += drop
+    if droppable:
+        extra = (' (+%d nama bawaan #REF!/#N/A dibiarkan, ditoleransi Excel)'
+                 % tolerated) if tolerated else ''
+        add(by_count(droppable, 50, 5), 'Defined name rusak',
+            '%s dari %s nama menunjuk #REF!/#N/A/link eksternal%s '
+            '(bisa memicu dialog "Removed Records")'
+            % (format(droppable, ','), format(len(dn), ','), extra), 'ya')
+    if ext_files:
+        sz = sum(infos[n].file_size for n in ext_files)
+        state = ('masih dipakai -> DIPERTAHANKAN' if ext_kept
+                 else 'tidak dipakai -> akan dibuang')
+        add('SEDANG', 'Link eksternal', '%d berkas tautan ke workbook lain, %s (%s)'
+            % (len(ext_files), fmt(sz), state), 'tidak' if ext_kept else 'ya')
+
+    vol = VOLATILE_RE.findall(ftext)
+    if vol:
+        kinds = sorted(set(v.upper() for v in vol))
+        add('SEDANG' if len(vol) > 200 else 'RENDAH', 'Rumus volatile',
+            '%s rumus (%s) -- dihitung ulang tiap ada perubahan'
+            % (format(len(vol), ','), ', '.join(kinds)), 'tidak')
+    ncol = len(WHOLECOL_RE.findall(ftext))
+    if ncol > 50:
+        add('SEDANG' if ncol > 500 else 'RENDAH', 'Referensi seluruh kolom',
+            '%s rujukan tipe A:A/B:D di rumus (memindai sejuta baris tiap hitung)'
+            % format(ncol, ','), 'tidak')
+
+    # ---- conditional formatting, data validation, merge ----
+    cf = dv = mc = 0
+    for xml in sheets_raw.values():
+        cf += len(re.findall(r'<cfRule\b', xml))
+        dv += len(re.findall(r'<dataValidation\b', xml))
+        mc += len(re.findall(r'<mergeCell\b', xml))
+    if cf > 200:
+        add('SEDANG' if cf > 1000 else 'RENDAH', 'Conditional formatting',
+            '%s aturan (render & hitung ulang bisa lambat)' % format(cf, ','), 'tidak')
+    if dv > 500:
+        add('RENDAH', 'Data validation', '%s aturan validasi' % format(dv, ','), 'tidak')
+    if mc > 2000:
+        add('RENDAH', 'Merge cell', '%s sel gabungan' % format(mc, ','), 'tidak')
+
+    # ---- bloat lain (berbasis ukuran komponen) ----
+    if 'xl/calcChain.xml' in names:
+        sz = infos['xl/calcChain.xml'].file_size
+        add('SEDANG' if sz > 1024 * 1024 else 'RENDAH', 'calcChain.xml',
+            '%s -- rantai urutan hitung; Excel membangunnya ulang bila dibuang'
+            % fmt(sz), 'belum')
+    pcache = [n for n in names if n.startswith('xl/pivotCache')]
+    if pcache:
+        sz = sum(infos[n].file_size for n in pcache)
+        add('SEDANG' if sz > 2 * 1024 * 1024 else 'INFO', 'Pivot cache',
+            '%d berkas, %s (menyimpan salinan data sumber pivot)'
+            % (len(pcache), fmt(sz)), 'tidak')
+    media = [n for n in names if n.startswith('xl/media/')]
+    if media:
+        sz = sum(infos[n].file_size for n in media)
+        add('SEDANG' if sz > 5 * 1024 * 1024 else 'INFO', 'Gambar/media',
+            '%d berkas gambar, %s' % (len(media), fmt(sz)), 'tidak')
+    printers = [n for n in names if 'printerSettings' in n]
+    if printers:
+        sz = sum(infos[n].file_size for n in printers)
+        if sz > 64 * 1024:
+            add('RENDAH', 'printerSettings', '%d berkas, %s'
+                % (len(printers), fmt(sz)), 'belum')
+
+    zin.close()
+    return findings, components, total_unc
+
+
+def report_lines(src, findings, components, total_unc):
+    """Rangkai laporan diagnosa menjadi baris-baris teks siap ditampilkan."""
+    out = []
+    out.append('DIAGNOSA: %s (%s di disk)' % (src, fmt(os.path.getsize(src))))
+    out.append('Komponen internal terbesar (ukuran terurai, total %s):'
+               % fmt(total_unc))
+    for n, s in components[:8]:
+        pct = 100.0 * s / total_unc if total_unc else 0.0
+        out.append('    %9s  %5.1f%%  %s' % (fmt(s), pct, n))
+
+    findings = sorted(findings, key=lambda f: SEV_ORDER.get(f['sev'], 9))
+    out.append('')
+    if not findings:
+        out.append('Tidak ada indikasi bloat/error yang menonjol. File tampak ramping.')
+        return out
+
+    fixmap = {'ya': 'BISA dibersihkan tool ini',
+              'sebagian': 'sebagian bisa dibersihkan tool ini',
+              'belum': 'belum didukung tool ini (usulan pengembangan)',
+              'tidak': 'perlu perbaikan manual di Excel'}
+    out.append('Temuan (%d, diurut dampak):' % len(findings))
+    for f in findings:
+        out.append('  [%-6s] %s' % (f['sev'], f['kat']))
+        out.append('           %s' % f['detail'])
+        out.append('           -> %s' % fixmap.get(f['fix'], f['fix']))
+    nfix = sum(1 for f in findings if f['fix'] in ('ya', 'sebagian'))
+    out.append('')
+    out.append('Ringkas: %d temuan; %d bisa langsung ditangani "Bersihkan". '
+               'Sisanya perlu tindakan manual atau belum didukung.'
+               % (len(findings), nfix))
+    return out
+
+
+def run_analyze(files, margin=6, emit=print):
+    """Diagnosa sekumpulan file; laporan dialirkan lewat emit(teks).
+    Dipakai bersama oleh CLI (--diagnosa) dan GUI."""
+    for f in files:
+        emit('=' * 60)
+        try:
+            findings, components, total = analyze(f, margin)
+            for line in report_lines(f, findings, components, total):
+                emit(line)
+        except Exception as e:  # noqa
+            emit('  ! GAGAL menganalisis %s: %s' % (f, e))
+
+
 def run_files(files, margin=6, min_size=100000, dry=False,
               do_styles=True, do_strings=True, timpa=False, emit=print):
     """Proses sekumpulan file; laporan dialirkan lewat emit(teks).
@@ -498,6 +753,8 @@ def main():
                                  description='Bersihkan file Excel agar cepat dibuka.')
     ap.add_argument('path', nargs='+', help='file .xlsx/.xlsm atau folder')
     ap.add_argument('-r', '--rekursif', action='store_true', help='ikut subfolder')
+    ap.add_argument('--diagnosa', '--analisis', action='store_true', dest='diagnosa',
+                    help='hanya diagnosa: rinci & klasifikasi penyebab lambat/bloat, tidak menulis file')
     ap.add_argument('--dry-run', action='store_true', help='hanya laporan, tidak menulis file')
     ap.add_argument('--margin', type=int, default=6, help='cadangan kolom di luar data (default 6)')
     ap.add_argument('--min-ukuran', type=int, default=100000,
@@ -511,6 +768,9 @@ def main():
     if not files:
         print('Tidak ada file .xlsx/.xlsm ditemukan.')
         return 1
+    if args.diagnosa:
+        run_analyze(files, margin=args.margin, emit=print)
+        return 0
     run_files(files, margin=args.margin, min_size=args.min_ukuran, dry=args.dry_run,
               do_styles=not args.tanpa_styles, do_strings=not args.tanpa_strings,
               timpa=args.timpa, emit=print)
