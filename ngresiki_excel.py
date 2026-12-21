@@ -789,15 +789,54 @@ def analyze(src, margin=6):
     return findings, components, total_unc
 
 
+def _wrap_cell(text, width):
+    """Pisah teks jadi baris-baris selebar <= width (patah di spasi; token
+    kepanjangan dipotong paksa). Selalu kembalikan minimal satu baris."""
+    words, lines, cur = str(text).split(), [], ''
+    for w in words:
+        while len(w) > width:
+            if cur:
+                lines.append(cur)
+                cur = ''
+            lines.append(w[:width])
+            w = w[width:]
+        if not cur:
+            cur = w
+        elif len(cur) + 1 + len(w) <= width:
+            cur += ' ' + w
+        else:
+            lines.append(cur)
+            cur = w
+    if cur:
+        lines.append(cur)
+    return lines or ['']
+
+
+def _render_table(headers, rows, widths, aligns, out):
+    """Tambahkan tabel monospace (header + garis + baris, sel membungkus) ke out."""
+    def _cell(text, w, a):
+        return text.rjust(w) if a == 'r' else text.ljust(w)
+    out.append(' | '.join(_cell(h, w, a) for h, w, a in zip(headers, widths, aligns)))
+    out.append('-+-'.join('-' * w for w in widths))
+    for row in rows:
+        cols = [_wrap_cell(c, w) for c, w in zip(row, widths)]
+        for i in range(max(len(c) for c in cols)):
+            line = ' | '.join(
+                _cell(cols[j][i] if i < len(cols[j]) else '', widths[j], aligns[j])
+                for j in range(len(widths)))
+            out.append(line.rstrip())
+
+
 def report_lines(src, findings, components, total_unc):
-    """Rangkai laporan diagnosa menjadi baris-baris teks siap ditampilkan."""
+    """Rangkai laporan diagnosa menjadi baris-baris teks (tabel) siap tampil."""
     out = []
     out.append('DIAGNOSA: %s (%s di disk)' % (src, fmt(os.path.getsize(src))))
-    out.append('Komponen internal terbesar (ukuran terurai, total %s):'
-               % fmt(total_unc))
-    for n, s in components[:8]:
-        pct = 100.0 * s / total_unc if total_unc else 0.0
-        out.append('    %9s  %5.1f%%  %s' % (fmt(s), pct, n))
+    out.append('')
+    out.append('KOMPONEN INTERNAL TERBESAR (ukuran terurai, total %s)' % fmt(total_unc))
+    comp_rows = [[n, fmt(s), '%.1f%%' % (100.0 * s / total_unc if total_unc else 0.0)]
+                 for n, s in components[:8]]
+    _render_table(['Komponen', 'Ukuran', 'Porsi'], comp_rows,
+                  [46, 10, 6], ['l', 'r', 'r'], out)
 
     findings = sorted(findings, key=lambda f: SEV_ORDER.get(f['sev'], 9))
     out.append('')
@@ -805,19 +844,19 @@ def report_lines(src, findings, components, total_unc):
         out.append('Tidak ada indikasi bloat/error yang menonjol. File tampak ramping.')
         return out
 
-    fixmap = {'ya': 'BISA dibersihkan tool ini',
-              'sebagian': 'sebagian bisa dibersihkan tool ini',
-              'belum': 'belum didukung tool ini (usulan pengembangan)',
-              'tidak': 'perlu perbaikan manual di Excel'}
-    out.append('Temuan (%d, diurut dampak):' % len(findings))
-    for f in findings:
-        out.append('  [%-6s] %s' % (f['sev'], f['kat']))
-        out.append('           %s' % f['detail'])
-        out.append('           -> %s' % fixmap.get(f['fix'], f['fix']))
+    fixshort = {'ya': 'Ya (tool)', 'sebagian': 'Sebagian',
+                'belum': 'Belum', 'tidak': 'Manual'}
+    out.append('TEMUAN (%d, diurut dampak)' % len(findings))
+    rows = [['[%s]' % f['sev'], f['kat'], f['detail'], fixshort.get(f['fix'], f['fix'])]
+            for f in findings]
+    _render_table(['Dampak', 'Masalah', 'Rincian', 'Dibersihkan?'], rows,
+                  [8, 19, 38, 11], ['l', 'l', 'l', 'l'], out)
+
     nfix = sum(1 for f in findings if f['fix'] in ('ya', 'sebagian'))
     out.append('')
-    out.append('Ringkas: %d temuan; %d bisa langsung ditangani "Bersihkan". '
-               'Sisanya perlu tindakan manual atau belum didukung.'
+    out.append("Ket. 'Dibersihkan?': Ya (tool) = otomatis via tombol/perintah "
+               'Bersihkan; Manual = perbaiki sendiri di Excel; Belum = belum didukung.')
+    out.append('Ringkas: %d temuan; %d bisa langsung ditangani "Bersihkan".'
                % (len(findings), nfix))
     return out
 
