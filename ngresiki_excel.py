@@ -65,6 +65,13 @@ RE_STYLE_REF = re.compile(r'(<(?:c|row)\b[^>]*?\bs=")(\d+)(")')
 RE_COL_REF = re.compile(r'(<col\b[^>]*?\bstyle=")(\d+)(")')
 RE_SS_REF = re.compile(r'(<c\b[^>]*?\bt="s"[^>]*?>\s*<v>)(\d+)(</v>)', re.S)
 
+# Rujukan link eksternal SEJATI dalam teks rumus: indeks [n] yang diikuti
+# (opsional nama sheet, atau sheet berkutip) lalu '!', mis. [1]Sheet1!$A$1 atau
+# '[1]Buku.xlsx'!Nama. Dibedakan dari referensi tabel berstruktur yang kolomnya
+# kebetulan angka, mis. Table1[2024] (tak diikuti '!') agar tak jadi positif
+# palsu yang mempertahankan link mati. (saran #4)
+EXT_LINK_RE = re.compile(r"\[\d+\]'[^'\n]*'!|\[\d+\][^\[\]!,'\"]*!|'\[\d+\][^'\n]*'!")
+
 # Deteksi untuk diagnosa (analisis penyebab lambat/bloat)
 VOLATILE_RE = re.compile(
     r'\b(NOW|TODAY|RAND|RANDBETWEEN|RANDARRAY|OFFSET|INDIRECT|CELL|INFO)\s*\(', re.I)
@@ -257,9 +264,11 @@ def process(src, dst, margin, min_size, dry, do_styles=True, do_strings=True):
     f_text_names = re.sub(r"&quot;.*?&quot;|\"[^\"\n]*\"|'[^'\n]*'", ' ', name_use_text)
 
     # ---- link eksternal & defined name (saling terkait) ----
-    ext_re = re.compile(r'\[\d+\]')
+    ext_re = re.compile(r'\[\d+\]')  # untuk cek NILAI defined name (bukan rumus)
     ext_files = [n for n in names if re.match(r'xl/externalLinks/[^/]+\.xml$', n)]
-    ext_in_formula = bool(ext_re.search(f_text)) or bool(ext_re.search(chart_txt))
+    # Di TEKS RUMUS pakai EXT_LINK_RE agar kolom tabel bernumerik (Table1[2024])
+    # tidak dikira pemakaian link eksternal. (saran #4)
+    ext_in_formula = bool(EXT_LINK_RE.search(f_text)) or bool(EXT_LINK_RE.search(chart_txt))
 
     def _name(attrs):
         return re.search(r'name="([^"]+)"', attrs).group(1)
@@ -584,7 +593,7 @@ def analyze(src, margin=6):
             pat = r'(?<![\w.$])' + re.escape(nm) + r'(?![\w.($])'
         return bool(re.search(pat, f_names))
 
-    ext_in_formula = bool(ext_re.search(ftext)) or bool(ext_re.search(chart_txt))
+    ext_in_formula = bool(EXT_LINK_RE.search(ftext)) or bool(EXT_LINK_RE.search(chart_txt))
     ext_used_trans = any('_xlnm.' not in a and ext_re.search(v) and _used(_nm(a))
                          for a, v in dn)
     ext_kept = bool(ext_files) and (ext_in_formula or ext_used_trans)
