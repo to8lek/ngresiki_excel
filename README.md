@@ -26,6 +26,10 @@ offline. File asli **tidak diubah**; hasil disimpan sebagai `<nama>_bersih.xlsx`
 5. **`sharedStrings.xml`** — string yang tak lagi dipakai dibuang dan string
    kembar digabung, lalu indeks `<v>` pada sel `t="s"` dinomori ulang. Dilewati
    otomatis bila workbook punya **pivot cache** (ada rujukan yang tak dilacak).
+6. **Bloat aman lain** — `calcChain.xml` (rantai urutan hitung; Excel membangun
+   ulang saat file dibuka) dan `printerSettings` (`*.bin`) dibuang, lengkap dengan
+   relationship, `[Content_Types]` override, dan `r:id` pada `<pageSetup>` agar
+   tak ada rujukan menggantung. Matikan dengan `--tanpa-calcchain` / `--tanpa-printer`.
 
 Setiap hasil diverifikasi: jumlah sel berisi/rumus per sheet harus identik dengan
 file asli, dan `workbook.xml`/`styles.xml`/`sharedStrings.xml` harus tetap XML yang
@@ -108,8 +112,10 @@ ikut di-commit; unduh `.exe` siap-pakai dari halaman **Releases** bila tersedia.
 | `--dry-run` | hanya laporan, tidak menulis file |
 | `--margin N` | cadangan kolom di luar data (default 6) |
 | `--min-ukuran N` | hanya bersihkan **sel kosong** pada sheet XML lebih besar dari N byte (default 100000) |
-| `--tanpa-styles` | jangan rapikan `styles.xml` (cellXfs) |
+| `--tanpa-styles` | jangan rapikan `styles.xml` (cellXfs & named style) |
 | `--tanpa-strings` | jangan rapikan `sharedStrings.xml` |
+| `--tanpa-calcchain` | jangan buang `calcChain.xml` |
+| `--tanpa-printer` | jangan buang `printerSettings` |
 | `--timpa` | timpa file asli; backup `.bak` dibuat lebih dulu |
 
 ## Catatan

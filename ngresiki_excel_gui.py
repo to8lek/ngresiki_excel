@@ -130,13 +130,17 @@ class App:
         self.v_rek = tk.BooleanVar(value=True)
         self.v_styles = tk.BooleanVar(value=True)
         self.v_strings = tk.BooleanVar(value=True)
+        self.v_calcchain = tk.BooleanVar(value=True)
+        self.v_printer = tk.BooleanVar(value=True)
         self.v_dry = tk.BooleanVar(value=False)
         self.v_timpa = tk.BooleanVar(value=False)
         self._check(opt, 'Termasuk subfolder', self.v_rek, 0, 0)
         self._check(opt, 'Rapikan styles', self.v_styles, 0, 1)
         self._check(opt, 'Rapikan strings', self.v_strings, 0, 2)
-        self._check(opt, 'Uji coba (tidak menulis)', self.v_dry, 1, 0)
-        self._check(opt, 'Timpa file asli (buat .bak)', self.v_timpa, 1, 1, span=2)
+        self._check(opt, 'Buang calcChain', self.v_calcchain, 1, 0)
+        self._check(opt, 'Buang printerSettings', self.v_printer, 1, 1, span=2)
+        self._check(opt, 'Uji coba (tidak menulis)', self.v_dry, 2, 0)
+        self._check(opt, 'Timpa file asli (buat .bak)', self.v_timpa, 2, 1, span=2)
 
         # Aksi
         act = tk.Frame(wrap, bg=BG)
@@ -298,6 +302,7 @@ class App:
             self.status.config(text='Memproses %d file...' % len(files))
             opts = dict(margin=6, min_size=100000, dry=self.v_dry.get(),
                         do_styles=self.v_styles.get(), do_strings=self.v_strings.get(),
+                        do_calcchain=self.v_calcchain.get(), do_printer=self.v_printer.get(),
                         timpa=self.v_timpa.get())
             t = threading.Thread(target=self._worker, args=(files, opts), daemon=True)
         t.start()

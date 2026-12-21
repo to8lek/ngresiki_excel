@@ -24,6 +24,10 @@ Yang dibersihkan:
   5. sharedStrings.xml: string yang tak lagi dipakai dibuang & string kembar
      digabung, lalu indeks <v> pada sel t="s" dinomori ulang. Dilewati jika ada
      pivot cache.
+  6. Bloat aman lain: calcChain.xml (rantai urutan hitung; Excel membangun ulang
+     saat buka, fullCalcOnLoad diset) dan printerSettings (*.bin) dibuang beserta
+     relationship & content-type/pageSetup r:id-nya. Matikan dgn --tanpa-calcchain
+     / --tanpa-printer bila perlu.
 
 Pembersihan #4 dan #5 selalu diverifikasi dengan "resolve": tiap rujukan pada
 hasil harus menunjuk ke isi <xf>/<si> yang PERSIS sama seperti di file asli;
@@ -319,7 +323,8 @@ def prune_cellstyles(styles_xml):
     return out, (len(csx), len(kept), len(cellstyles), len(kept_styles))
 
 
-def process(src, dst, margin, min_size, dry, do_styles=True, do_strings=True):
+def process(src, dst, margin, min_size, dry, do_styles=True, do_strings=True,
+            do_calcchain=True, do_printer=True):
     zin = zipfile.ZipFile(src)
     names = zin.namelist()
     log = []
@@ -501,6 +506,23 @@ def process(src, dst, margin, min_size, dry, do_styles=True, do_strings=True):
         removed_cells += k
         final_sheets[n] = x2
 
+    # ---- bloat aman lain: calcChain.xml (Excel bangun ulang) & printerSettings
+    remove_cc = do_calcchain and 'xl/calcChain.xml' in names
+    printer_parts = set(n for n in names if re.match(r'xl/printerSettings/.+\.bin$', n))
+    remove_printer = do_printer and bool(printer_parts)
+    if remove_printer:
+        # lepas atribut r:id (ke printerSettings) HANYA di dalam tag <pageSetup>,
+        # jangan sentuh r:id lain (mis. hyperlink / oleObject).
+        def _strip_pagesetup_rid(x):
+            return re.sub(r'<pageSetup\b[^>]*?/?>',
+                          lambda m: re.sub(r'\s+r:id="[^"]*"', '', m.group(0)), x)
+        for n in final_sheets:
+            final_sheets[n] = _strip_pagesetup_rid(final_sheets[n])
+    if remove_cc:
+        log.append('calcChain.xml dibuang (Excel membangun ulang saat buka)')
+    if remove_printer:
+        log.append('printerSettings dibuang: %d berkas' % len(printer_parts))
+
     # pastikan styles.xml / sharedStrings.xml hasil tetap well-formed
     if new_styles is not None:
         ET.fromstring(new_styles.encode('utf8'))
@@ -513,6 +535,10 @@ def process(src, dst, margin, min_size, dry, do_styles=True, do_strings=True):
         n = it.filename
         if remove_ext and re.match(r'xl/externalLinks/', n):
             continue
+        if remove_cc and n == 'xl/calcChain.xml':
+            continue
+        if remove_printer and n in printer_parts:
+            continue
         data = zin.read(n)
         if n == 'xl/workbook.xml':
             kept = [m.group(0) for m, drop in zip(NAME_RE.finditer(wb), drop_flags)
@@ -521,17 +547,37 @@ def process(src, dst, margin, min_size, dry, do_styles=True, do_strings=True):
             w2 = re.sub(r'<definedNames>.*?</definedNames>', lambda m: rep, wb, flags=re.S)
             if remove_ext:
                 w2 = re.sub(r'<externalReferences>.*?</externalReferences>', '', w2, flags=re.S)
+            if remove_cc:
+                # minta Excel hitung ulang saat buka (calcChain tak ada lagi)
+                def _fullcalc(m):
+                    t = m.group(0)
+                    if 'fullCalcOnLoad' in t:
+                        return re.sub(r'fullCalcOnLoad="[^"]*"', 'fullCalcOnLoad="1"', t)
+                    return (t[:-2] + ' fullCalcOnLoad="1"/>') if t.endswith('/>') \
+                        else (t[:-1] + ' fullCalcOnLoad="1">')
+                w2 = re.sub(r'<calcPr\b[^>]*?/?>', _fullcalc, w2, count=1)
             # Fix #2: pastikan workbook.xml hasil masih well-formed sebelum ditulis.
             try:
                 ET.fromstring(w2.encode('utf8'))
             except ET.ParseError as e:
                 raise ValueError('workbook.xml hasil tidak well-formed: %s' % e)
             data = w2.encode('utf8')
-        elif remove_ext and n == 'xl/_rels/workbook.xml.rels':
-            data = re.sub(r'<Relationship [^>]*externalLink[^>]*/>', '',
-                          data.decode('utf8')).encode('utf8')
-        elif remove_ext and n == '[Content_Types].xml':
-            data = re.sub(r'<Override [^>]*externalLink[^>]*/>', '',
+        elif n == 'xl/_rels/workbook.xml.rels' and (remove_ext or remove_cc):
+            t = data.decode('utf8')
+            if remove_ext:
+                t = re.sub(r'<Relationship [^>]*externalLink[^>]*/>', '', t)
+            if remove_cc:
+                t = re.sub(r'<Relationship [^>]*calcChain[^>]*/>', '', t)
+            data = t.encode('utf8')
+        elif n == '[Content_Types].xml' and (remove_ext or remove_cc):
+            t = data.decode('utf8')
+            if remove_ext:
+                t = re.sub(r'<Override [^>]*externalLink[^>]*/>', '', t)
+            if remove_cc:
+                t = re.sub(r'<Override [^>]*calcChain[^>]*/>', '', t)
+            data = t.encode('utf8')
+        elif remove_printer and re.match(r'xl/worksheets/_rels/.+\.rels$', n):
+            data = re.sub(r'<Relationship [^>]*printerSettings[^>]*/>', '',
                           data.decode('utf8')).encode('utf8')
         elif n == 'xl/styles.xml' and new_styles is not None:
             data = new_styles.encode('utf8')
@@ -567,6 +613,20 @@ def verify(src, dst):
         for m in re.finditer(r'<definedName\b[^>]*>(.*?)</definedName>', wbb, re.S):
             if re.search(r'\[\d+\]', m.group(1)):
                 return False, 'defined name masih menunjuk link eksternal terhapus: %s' % m.group(1)[:60]
+    # Penjaga: bila calcChain.xml dibuang, tak boleh ada rel/override menggantung.
+    if 'xl/calcChain.xml' not in bn:
+        if 'xl/_rels/workbook.xml.rels' in bn and \
+                b'calcChain' in b.read('xl/_rels/workbook.xml.rels'):
+            return False, 'relationship calcChain menggantung (part sudah dibuang)'
+        if '[Content_Types].xml' in bn and b'calcChain' in b.read('[Content_Types].xml'):
+            return False, 'Override calcChain menggantung di [Content_Types].xml'
+    # Penjaga: bila semua printerSettings dibuang, tak boleh ada rel/pageSetup
+    # yang masih menunjuk ke printerSettings.
+    if not any(re.match(r'xl/printerSettings/.+\.bin$', n) for n in bn):
+        for n in bn:
+            if re.match(r'xl/worksheets/_rels/.+\.rels$', n) and \
+                    b'printerSettings' in b.read(n):
+                return False, 'relationship printerSettings menggantung di %s' % n
     for n in a.namelist():
         if SHEET_RE.match(n):
             x, y = a.read(n), b.read(n)
@@ -766,7 +826,7 @@ def analyze(src, margin=6):
         sz = infos['xl/calcChain.xml'].file_size
         add('SEDANG' if sz > 1024 * 1024 else 'RENDAH', 'calcChain.xml',
             '%s -- rantai urutan hitung; Excel membangunnya ulang bila dibuang'
-            % fmt(sz), 'belum')
+            % fmt(sz), 'ya')
     pcache = [n for n in names if n.startswith('xl/pivotCache')]
     if pcache:
         sz = sum(infos[n].file_size for n in pcache)
@@ -778,12 +838,12 @@ def analyze(src, margin=6):
         sz = sum(infos[n].file_size for n in media)
         add('SEDANG' if sz > 5 * 1024 * 1024 else 'INFO', 'Gambar/media',
             '%d berkas gambar, %s' % (len(media), fmt(sz)), 'tidak')
-    printers = [n for n in names if 'printerSettings' in n]
+    printers = [n for n in names if re.match(r'xl/printerSettings/.+\.bin$', n)]
     if printers:
         sz = sum(infos[n].file_size for n in printers)
         if sz > 64 * 1024:
-            add('RENDAH', 'printerSettings', '%d berkas, %s'
-                % (len(printers), fmt(sz)), 'belum')
+            add('RENDAH', 'printerSettings', '%d berkas pengaturan printer, %s'
+                % (len(printers), fmt(sz)), 'ya')
 
     zin.close()
     return findings, components, total_unc
@@ -875,7 +935,8 @@ def run_analyze(files, margin=6, emit=print):
 
 
 def run_files(files, margin=6, min_size=100000, dry=False,
-              do_styles=True, do_strings=True, timpa=False, emit=print):
+              do_styles=True, do_strings=True, do_calcchain=True, do_printer=True,
+              timpa=False, emit=print):
     """Proses sekumpulan file; laporan dialirkan lewat emit(teks).
     Dipakai bersama oleh CLI dan GUI."""
     for f in files:
@@ -884,7 +945,8 @@ def run_files(files, margin=6, min_size=100000, dry=False,
         emit('=' * 60)
         emit('%s (%s)' % (f, fmt(os.path.getsize(f))))
         try:
-            log = process(f, dst, margin, min_size, dry, do_styles, do_strings)
+            log = process(f, dst, margin, min_size, dry, do_styles, do_strings,
+                           do_calcchain, do_printer)
             for l in log:
                 emit('  - ' + l)
             if dry:
@@ -939,8 +1001,10 @@ def main():
     ap.add_argument('--margin', type=int, default=6, help='cadangan kolom di luar data (default 6)')
     ap.add_argument('--min-ukuran', type=int, default=100000,
                     help='hanya bersihkan sel kosong pada sheet XML lebih besar dari ini, byte (default 100000)')
-    ap.add_argument('--tanpa-styles', action='store_true', help='jangan rapikan styles.xml (cellXfs)')
+    ap.add_argument('--tanpa-styles', action='store_true', help='jangan rapikan styles.xml (cellXfs & named style)')
     ap.add_argument('--tanpa-strings', action='store_true', help='jangan rapikan sharedStrings.xml')
+    ap.add_argument('--tanpa-calcchain', action='store_true', help='jangan buang calcChain.xml')
+    ap.add_argument('--tanpa-printer', action='store_true', help='jangan buang printerSettings')
     ap.add_argument('--timpa', action='store_true', help='timpa file asli (backup .bak dibuat)')
     args = ap.parse_args()
 
@@ -953,6 +1017,7 @@ def main():
         return 0
     run_files(files, margin=args.margin, min_size=args.min_ukuran, dry=args.dry_run,
               do_styles=not args.tanpa_styles, do_strings=not args.tanpa_strings,
+              do_calcchain=not args.tanpa_calcchain, do_printer=not args.tanpa_printer,
               timpa=args.timpa, emit=print)
     return 0
 
