@@ -70,6 +70,43 @@ class FlatButton(tk.Button):
                            fg='#FFFFFF' if self._primary else MUTED)
 
 
+class Tooltip:
+    """Keterangan bantu yang muncul saat kursor berhenti di atas widget."""
+    def __init__(self, widget, text, delay=400):
+        self.widget, self.text, self.delay = widget, text, delay
+        self.tip = self.after_id = None
+        widget.bind('<Enter>', self._schedule, add='+')
+        widget.bind('<Leave>', self._hide, add='+')
+        widget.bind('<ButtonPress>', self._hide, add='+')
+
+    def _schedule(self, _=None):
+        self._cancel()
+        self.after_id = self.widget.after(self.delay, self._show)
+
+    def _cancel(self):
+        if self.after_id:
+            self.widget.after_cancel(self.after_id)
+            self.after_id = None
+
+    def _show(self):
+        if self.tip or not self.text:
+            return
+        x = self.widget.winfo_rootx() + 18
+        y = self.widget.winfo_rooty() + self.widget.winfo_height() + 4
+        self.tip = tw = tk.Toplevel(self.widget)
+        tw.wm_overrideredirect(True)
+        tw.wm_geometry('+%d+%d' % (x, y))
+        tk.Label(tw, text=self.text, justify='left', bg=ACCENT, fg=ACCENT_FG,
+                 font=('Segoe UI', 9), padx=10, pady=6, wraplength=330,
+                 bd=0).pack()
+
+    def _hide(self, _=None):
+        self._cancel()
+        if self.tip:
+            self.tip.destroy()
+            self.tip = None
+
+
 class App:
     def __init__(self, root):
         self.root = root
@@ -134,23 +171,46 @@ class App:
         self.v_printer = tk.BooleanVar(value=True)
         self.v_dry = tk.BooleanVar(value=False)
         self.v_timpa = tk.BooleanVar(value=False)
-        self._check(opt, 'Termasuk subfolder', self.v_rek, 0, 0)
-        self._check(opt, 'Rapikan styles', self.v_styles, 0, 1)
-        self._check(opt, 'Rapikan strings', self.v_strings, 0, 2)
-        self._check(opt, 'Buang calcChain', self.v_calcchain, 1, 0)
-        self._check(opt, 'Buang printerSettings', self.v_printer, 1, 1, span=2)
-        self._check(opt, 'Uji coba (tidak menulis)', self.v_dry, 2, 0)
-        self._check(opt, 'Timpa file asli (buat .bak)', self.v_timpa, 2, 1, span=2)
+        self._check(opt, 'Termasuk subfolder', self.v_rek, 0, 0,
+                    tip='Saat Anda menambah folder, ikut memproses file Excel di '
+                        'dalam subfoldernya juga.')
+        self._check(opt, 'Rapikan styles', self.v_styles, 0, 1,
+                    tip='Buang format sel yang kembar / tidak terpakai dan "named '
+                        'style" sampah (sering jadi biang file besar). Tampilan sel '
+                        'TIDAK berubah.')
+        self._check(opt, 'Rapikan strings', self.v_strings, 0, 2,
+                    tip='Buang teks duplikat / tak terpakai di penyimpanan teks '
+                        'bersama. Isi sel TIDAK berubah. (Dilewati otomatis bila '
+                        'ada pivot.)')
+        self._check(opt, 'Buang calcChain', self.v_calcchain, 1, 0,
+                    tip='Hapus berkas urutan hitung (calcChain). Aman — Excel '
+                        'membangunnya ulang otomatis saat file dibuka.')
+        self._check(opt, 'Buang printerSettings', self.v_printer, 1, 1, span=2,
+                    tip='Hapus pengaturan printer tersimpan (printer mana, dupleks, '
+                        'dll). Orientasi & ukuran kertas tetap. Matikan bila Anda '
+                        'perlu binding printer tertentu.')
+        self._check(opt, 'Uji coba (tidak menulis)', self.v_dry, 2, 0,
+                    tip='Hanya tampilkan laporan apa yang AKAN dibersihkan, tanpa '
+                        'membuat file hasil apa pun.')
+        self._check(opt, 'Timpa file asli (buat .bak)', self.v_timpa, 2, 1, span=2,
+                    tip='HATI-HATI: ganti file asli dengan hasil bersih. Cadangan '
+                        '".bak" dibuat otomatis lebih dulu. Bila mati, hasil disimpan '
+                        'sebagai <nama>_bersih.xlsx dan file asli tak disentuh.')
 
         # Aksi
         act = tk.Frame(wrap, bg=BG)
         act.pack(fill='x', pady=(0, 14))
         self.btn_run = FlatButton(act, 'Bersihkan', self.start, primary=True)
         self.btn_run.pack(side='left')
+        Tooltip(self.btn_run, 'Buat file hasil ramping "<nama>_bersih.xlsx". File '
+                'asli tidak diubah (kecuali opsi "Timpa file asli" dinyalakan).')
         self.btn_diag = FlatButton(act, 'Diagnosa', self.start_diag)
         self.btn_diag.pack(side='left', padx=(8, 0))
+        Tooltip(self.btn_diag, 'Hanya menganalisis: tampilkan penyebab file '
+                'lambat/berat dalam bentuk tabel, tanpa mengubah apa pun.')
         self.btn_clearlog = FlatButton(act, 'Bersihkan Log', self.clear_log)
         self.btn_clearlog.pack(side='right')
+        Tooltip(self.btn_clearlog, 'Kosongkan isi panel Log di bawah.')
 
         # Log
         self._caption(wrap, 'LOG')
@@ -197,12 +257,14 @@ class App:
         tk.Label(parent, text=text, font=self.f_lbl, bg=BG, fg=MUTED,
                  anchor='w').pack(fill='x')
 
-    def _check(self, parent, text, var, r, c, span=1):
+    def _check(self, parent, text, var, r, c, span=1, tip=None):
         cb = tk.Checkbutton(parent, text=text, variable=var, bg=BG, fg=TEXT,
                             activebackground=BG, activeforeground=TEXT,
                             selectcolor=BG, bd=0, highlightthickness=0,
                             font=self.f_sub, cursor='hand2', anchor='w')
         cb.grid(row=r, column=c, columnspan=span, sticky='w', padx=(0, 22), pady=3)
+        if tip:
+            Tooltip(cb, tip)
 
     # ---- aksi -------------------------------------------------------------
     def add_files(self):

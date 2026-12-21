@@ -410,10 +410,12 @@ def process(src, dst, margin, min_size, dry, do_styles=True, do_strings=True,
             # nama menunjuk [n] tapi link-nya tidak ada di output (dihapus atau yatim)
             # -> pasti menggantung -> buang. Berlaku juga untuk _xlnm.* (_FilterDatabase).
             drop = True
-        elif '_xlnm.' in a:
-            # built-in lain dibiarkan (mis. #REF!/#N/A bawaan yang ditoleransi Excel)
-            drop = False
         else:
+            # Nama RUSAK (#REF!/#N/A) dibuang -- termasuk built-in _xlnm.* yang rusak
+            # (mis. _FilterDatabase/Criteria/Database/Recorder/Auto_Open/Print_Area/
+            # Print_Titles bernilai #REF! yang sudah tak berfungsi). Built-in dengan
+            # nilai VALID tetap dipertahankan (is_bad=False). Nama yang masih benar2
+            # dipakai rumus dikecualikan agar rumus tak jadi #NAME?.
             nm = _name(a)
             is_bad = ('#REF' in v or '#N/A' in v)  # refs_ext sudah ditangani di atas
             if is_bad and _used_in_formula(nm):
@@ -770,24 +772,21 @@ def analyze(src, margin=6):
                          for a, v in dn)
     ext_kept = bool(ext_files) and (ext_in_formula or ext_used_trans)
 
-    droppable = tolerated = 0
+    # Mirror process(): nama #REF!/#N/A (termasuk built-in _xlnm.* yang rusak)
+    # dibuang, kecuali yang masih dipakai rumus; nama ber-[n] dibuang bila link
+    # eksternal tidak dipertahankan.
+    droppable = 0
     for a, v in dn:
         if ext_re.search(v):
             drop = not ext_kept
-        elif '_xlnm.' in a:
-            drop = False
-            if '#REF' in v or '#N/A' in v:
-                tolerated += 1
         else:
             drop = ('#REF' in v or '#N/A' in v) and not _used(_nm(a))
         droppable += drop
     if droppable:
-        extra = (' (+%d nama bawaan #REF!/#N/A dibiarkan, ditoleransi Excel)'
-                 % tolerated) if tolerated else ''
         add(by_count(droppable, 50, 5), 'Defined name rusak',
-            '%s dari %s nama menunjuk #REF!/#N/A/link eksternal%s '
+            '%s dari %s nama menunjuk #REF!/#N/A/link eksternal '
             '(bisa memicu dialog "Removed Records")'
-            % (format(droppable, ','), format(len(dn), ','), extra), 'ya')
+            % (format(droppable, ','), format(len(dn), ',')), 'ya')
     if ext_files:
         sz = sum(infos[n].file_size for n in ext_files)
         state = ('masih dipakai -> DIPERTAHANKAN' if ext_kept
