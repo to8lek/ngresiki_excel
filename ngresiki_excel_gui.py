@@ -277,7 +277,7 @@ class App:
         if not self.items:
             messagebox.showinfo('Ngresiki Excel', 'Tambahkan file atau folder dulu.')
             return
-        files = core.collect(self.items, self.v_rek.get())
+        files = core.collect(self.items, self.v_rek.get(), keep_output=diagnose)
         if not files:
             messagebox.showinfo('Ngresiki Excel',
                                 'Tidak ada file .xlsx/.xlsm pada pilihan itu.')

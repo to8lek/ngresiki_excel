@@ -732,7 +732,10 @@ def run_files(files, margin=6, min_size=100000, dry=False,
                     pass
 
 
-def collect(paths, recursive):
+def collect(paths, recursive, keep_output=False):
+    """Kumpulkan file .xlsx/.xlsm/.xltx/.xltm dari file/folder yang diberikan.
+    keep_output=True menyertakan file hasil (<nama>_bersih.*) -- dipakai mode
+    diagnosa yang memang ingin bisa menelaah file hasil pembersihan."""
     out = []
     for p in paths:
         if os.path.isdir(p):
@@ -745,7 +748,7 @@ def collect(paths, recursive):
             out.append(p)
     return sorted(f for f in out if f.lower().endswith(('.xlsx', '.xlsm', '.xltx', '.xltm'))
                   and not os.path.basename(f).startswith('~$')
-                  and not os.path.splitext(f)[0].endswith('_bersih'))
+                  and (keep_output or not os.path.splitext(f)[0].endswith('_bersih')))
 
 
 def main():
@@ -764,7 +767,7 @@ def main():
     ap.add_argument('--timpa', action='store_true', help='timpa file asli (backup .bak dibuat)')
     args = ap.parse_args()
 
-    files = collect(args.path, args.rekursif)
+    files = collect(args.path, args.rekursif, keep_output=args.diagnosa)
     if not files:
         print('Tidak ada file .xlsx/.xlsm ditemukan.')
         return 1
