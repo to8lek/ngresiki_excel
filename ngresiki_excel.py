@@ -14,8 +14,13 @@ Yang dibersihkan:
   3. Sel kosong yang hanya berisi format di luar area data (mis. sampai kolom
      XFD atau ratusan ribu baris kosong) -> dibuang. Isi, rumus, merge, dan
      format di dalam area data tidak disentuh. Makro VBA (.xlsm) tetap utuh.
-  4. styles.xml (cellXfs): format sel kembar (byte-identik) digabung dan yang
-     tak terpakai dibuang, lalu rujukan s=/style= di tiap sheet dinomori ulang.
+  4. styles.xml:
+     a. cellStyleXfs + named cell style (cellStyles): named style non-builtin
+        (sering sampah hasil merge workbook asing) dibuang beserta catatan
+        cellStyleXfs yang tak dirujuk cellXfs; xfId di cellXfs/cellStyles
+        dinomori ulang. Hanya style bawaan (builtinId) yang dipertahankan.
+     b. cellXfs: format sel kembar (byte-identik) digabung dan yang tak terpakai
+        dibuang, lalu rujukan s=/style= di tiap sheet dinomori ulang.
   5. sharedStrings.xml: string yang tak lagi dipakai dibuang & string kembar
      digabung, lalu indeks <v> pada sel t="s" dinomori ulang. Dilewati jika ada
      pivot cache.
@@ -57,6 +62,14 @@ SI_RE = re.compile(r'<si\b[^>]*?/>|<si\b[^>]*?>.*?</si>', re.S)
 CELLXFS_RE = re.compile(r'<cellXfs\b[^>]*?>.*?</cellXfs>', re.S)
 CELLXFS_OPEN_RE = re.compile(r'<cellXfs\b[^>]*?>')
 SST_OPEN_RE = re.compile(r'<sst\b[^>]*?>')
+
+# styles.xml lebih dalam: named cell style (gallery) + cellStyleXfs (catatan
+# style yang dirujuk cellXfs via xfId). Dipakai pembersihan cellStyleXfs/cellStyles.
+CELLSTYLEXFS_RE = re.compile(r'(<cellStyleXfs\b[^>]*?>)(.*?)(</cellStyleXfs>)', re.S)
+CELLSTYLES_RE = re.compile(r'(<cellStyles\b[^>]*?>)(.*?)(</cellStyles>)', re.S)
+CELLXFS_FULL_RE = re.compile(r'(<cellXfs\b[^>]*?>)(.*?)(</cellXfs>)', re.S)
+CELLSTYLE_RE = re.compile(r'<cellStyle\b[^>]*?/>|<cellStyle\b[^>]*?>.*?</cellStyle>', re.S)
+XFID_RE = re.compile(r'\bxfId="(\d+)"')
 
 # Rujukan indeks ke styles.xml / sharedStrings.xml di dalam sheet.
 # PENTING: pola yang dipakai untuk MENGUMPULKAN, MENERAPKAN, dan MEMVERIFIKASI
@@ -226,6 +239,86 @@ def remap_resolves_ok(old_xml, new_xml, xfs_old, xfs_new, str_remap_on,
     return True
 
 
+def prune_cellstyles(styles_xml):
+    """Buang named cell style non-builtin (gallery sampah dari merge workbook
+    asing) beserta catatan cellStyleXfs yang tak dirujuk cellXfs, lalu nomori
+    ulang xfId di dalam cellXfs & cellStyles yang tersisa.
+
+    Aman karena: sel merujuk cellXfs (lewat s=), cellXfs merujuk cellStyleXfs
+    (lewat xfId); menghapus LABEL named style tidak mengubah catatan style yang
+    dipakai sel selama catatan yang DIRUJUK cellXfs tetap dipertahankan. Indeks &
+    jumlah cellXfs TIDAK berubah (hanya nilai atribut xfId di dalamnya), jadi
+    rujukan s= di sheet tak terpengaruh.
+
+    Kembalikan (styles_xml_baru, (n_csx_lama, n_csx_baru, n_cs_lama, n_cs_baru))
+    atau (styles_xml, None) bila tak aman / tak ada penghematan."""
+    csx_m = CELLSTYLEXFS_RE.search(styles_xml)
+    cs_m = CELLSTYLES_RE.search(styles_xml)
+    cx_m = CELLXFS_FULL_RE.search(styles_xml)
+    if not (csx_m and cs_m and cx_m):
+        return styles_xml, None
+    csx = XF_RE.findall(csx_m.group(2))
+    cellstyles = CELLSTYLE_RE.findall(cs_m.group(2))
+    cellxfs = XF_RE.findall(cx_m.group(2))
+    n = len(csx)
+    if not n or not cellstyles:
+        return styles_xml, None
+
+    # Indeks cellStyleXfs yang harus dipertahankan.
+    used = {0}  # indeks 0 (Normal) selalu ada
+    cx_xfid = []
+    for xf in cellxfs:
+        mm = XFID_RE.search(xf)
+        k = int(mm.group(1)) if mm else 0  # tanpa atribut xfId -> default 0
+        cx_xfid.append(k)
+        used.add(k)
+    kept_styles, cs_xfid = [], []
+    for s in cellstyles:
+        if 'builtinId' in s:  # hanya style bawaan yang dipertahankan
+            mm = XFID_RE.search(s)
+            k = int(mm.group(1)) if mm else 0
+            used.add(k)
+            kept_styles.append(s)
+            cs_xfid.append(k)
+    if any(k < 0 or k >= n for k in used):
+        return styles_xml, None
+
+    remap, kept = build_remap(csx, used)
+    if remap is None:
+        return styles_xml, None
+    saving = (len(csx) - len(kept)) + (len(cellstyles) - len(kept_styles))
+    if saving <= 0:
+        return styles_xml, None
+
+    # Verifikasi resolve: tiap xfId baru harus menunjuk catatan byte-identik.
+    for xf, k in zip(cellxfs, cx_xfid):
+        if csx[k] != kept[remap[k]]:
+            return styles_xml, None
+    for s, k in zip(kept_styles, cs_xfid):
+        if csx[k] != kept[remap[k]]:
+            return styles_xml, None
+
+    def _set_xfid(el, newk, force):
+        if XFID_RE.search(el):
+            return XFID_RE.sub('xfId="%d"' % newk, el, count=1)
+        return el  # tanpa xfId berarti 0; remap[0]==0 sehingga tetap benar
+
+    new_cellxfs = [_set_xfid(xf, remap[k], False) for xf, k in zip(cellxfs, cx_xfid)]
+    new_cellstyles = [_set_xfid(s, remap[k], True) for s, k in zip(kept_styles, cs_xfid)]
+
+    def _count(open_tag, m):
+        return re.sub(r'count="\d+"', 'count="%d"' % m, open_tag, count=1)
+
+    new_csx_block = _count(csx_m.group(1), len(kept)) + ''.join(kept) + csx_m.group(3)
+    new_cx_block = cx_m.group(1) + ''.join(new_cellxfs) + cx_m.group(3)
+    new_cs_block = _count(cs_m.group(1), len(kept_styles)) + ''.join(new_cellstyles) + cs_m.group(3)
+
+    out = (styles_xml.replace(csx_m.group(0), new_csx_block, 1)
+           .replace(cx_m.group(0), new_cx_block, 1)
+           .replace(cs_m.group(0), new_cs_block, 1))
+    return out, (len(csx), len(kept), len(cellstyles), len(kept_styles))
+
+
 def process(src, dst, margin, min_size, dry, do_styles=True, do_strings=True):
     zin = zipfile.ZipFile(src)
     names = zin.namelist()
@@ -349,6 +442,16 @@ def process(src, dst, margin, min_size, dry, do_styles=True, do_strings=True):
     new_styles = None
     xfs_old = xfs_new = []
     if do_styles and styles_xml:
+        # (1) Buang named style sampah + cellStyleXfs yatim (remap xfId internal).
+        #     cellXfs tetap pada indeks & jumlah yang sama, jadi langkah (2) &
+        #     rujukan s= di sheet tak terpengaruh.
+        pruned, cs_info = prune_cellstyles(styles_xml)
+        if cs_info is not None:
+            styles_xml = pruned
+            new_styles = pruned  # minimal; bisa ditimpa oleh prune cellXfs di (2)
+            log.append('Named style: %d -> %d ; cellStyleXfs: %d -> %d'
+                       % (cs_info[2], cs_info[3], cs_info[0], cs_info[1]))
+        # (2) Dedup/prune cellXfs + remap rujukan s= di sheet.
         cm = CELLXFS_RE.search(styles_xml)
         if cm and (not used_s or max(used_s) < len(XF_RE.findall(cm.group(0)))):
             xfs_old = XF_RE.findall(cm.group(0))
@@ -541,6 +644,15 @@ def analyze(src, margin=6):
                     '%s format sel, hanya %s terpakai -> %s bisa dibuang'
                     % (format(len(xfs), ','), format(len(kept), ','),
                        format(waste, ',')), 'ya')
+        # named cell style sampah + cellStyleXfs yatim (sering biang styles.xml besar)
+        _, cs_info = prune_cellstyles(sx)
+        if cs_info is not None:
+            n_csx, k_csx, n_cs, k_cs = cs_info
+            buang = (n_csx - k_csx) + (n_cs - k_cs)
+            add(by_count(buang, 20000, 1000), 'Named cell style',
+                '%s named style & %s cellStyleXfs, hanya style bawaan + yang '
+                'dirujuk dipertahankan -> %s entri bisa dibuang'
+                % (format(n_cs, ','), format(n_csx, ','), format(buang, ',')), 'ya')
 
     if 'xl/sharedStrings.xml' in names:
         has_pivot = any(n.startswith('xl/pivotCache') for n in names)

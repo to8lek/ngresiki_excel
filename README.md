@@ -15,8 +15,14 @@ offline. File asli **tidak diubah**; hasil disimpan sebagai `<nama>_bersih.xlsx`
    file eksternal — dihapus, **kecuali** masih dipakai rumus. `Print_Area` dsb. aman.
 3. **Sel kosong yang hanya berisi format** di luar area data (mis. sampai kolom
    XFD atau ratusan ribu baris kosong) — dibuang.
-4. **`styles.xml` (cellXfs)** — format sel kembar (byte-identik) digabung dan yang
-   tak terpakai dibuang, lalu rujukan `s=`/`style=` di tiap sheet dinomori ulang.
+4. **`styles.xml`** — dua lapis:
+   - **cellStyleXfs + named cell style (`cellStyles`)** — named style non-builtin
+     (kerap sampah hasil merge banyak workbook asing, mis. ribuan nama seperti
+     `Normal 2`, `Comma 3`) dibuang beserta catatan `cellStyleXfs` yang tak
+     dirujuk `cellXfs`; `xfId` dinomori ulang. Hanya style **bawaan** (`builtinId`)
+     yang dipertahankan.
+   - **cellXfs** — format sel kembar (byte-identik) digabung dan yang tak terpakai
+     dibuang, lalu rujukan `s=`/`style=` di tiap sheet dinomori ulang.
 5. **`sharedStrings.xml`** — string yang tak lagi dipakai dibuang dan string
    kembar digabung, lalu indeks `<v>` pada sel `t="s"` dinomori ulang. Dilewati
    otomatis bila workbook punya **pivot cache** (ada rujukan yang tak dilacak).
@@ -110,7 +116,10 @@ ikut di-commit; unduh `.exe` siap-pakai dari halaman **Releases** bila tersedia.
 
 - Pembersihan `styles.xml` dan `sharedStrings.xml` berjalan tanpa melihat
   `--min-ukuran` (bloat keduanya bersifat global, bukan per-sheet).
-- Untuk konservatif, hanya **cellXfs** di `styles.xml` yang dirapikan; `fonts`,
-  `fills`, `borders`, `numFmts`, `cellStyleXfs`, dan `dxfs` tidak disentuh.
+- Di `styles.xml` yang dirapikan: **cellXfs**, serta **cellStyleXfs + named cell
+  style** (hanya style bawaan yang dipertahankan). Untuk konservatif, `fonts`,
+  `fills`, `borders`, `numFmts`, dan `dxfs` **tidak** disentuh. Menghapus label
+  named style tidak mengubah tampilan sel (sel merujuk `cellXfs`, bukan nama
+  style), dan tiap pembersihan diverifikasi resolve byte-identik.
 - Bila sebuah file berperilaku aneh, coba `--tanpa-styles` dan/atau
   `--tanpa-strings` untuk mengisolasi.
