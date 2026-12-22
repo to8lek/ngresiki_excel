@@ -401,7 +401,6 @@ def process(src, dst, margin, min_size, dry, do_styles=True, do_strings=True,
         log.append('Link eksternal dihapus: %d' % len(ext_files))
 
     # Tentukan nama yang dibuang, PER-ELEMEN (urut dokumen, sejajar dgn finditer).
-    still_used = set()
     drop_flags = []
     n_rm = 0
     for a, v in dn:
@@ -411,22 +410,16 @@ def process(src, dst, margin, min_size, dry, do_styles=True, do_strings=True,
             # -> pasti menggantung -> buang. Berlaku juga untuk _xlnm.* (_FilterDatabase).
             drop = True
         else:
-            # Nama RUSAK (#REF!/#N/A) dibuang -- termasuk built-in _xlnm.* yang rusak
-            # (mis. _FilterDatabase/Criteria/Database/Recorder/Auto_Open/Print_Area/
-            # Print_Titles bernilai #REF! yang sudah tak berfungsi). Built-in dengan
-            # nilai VALID tetap dipertahankan (is_bad=False). Nama yang masih benar2
-            # dipakai rumus dikecualikan agar rumus tak jadi #NAME?.
-            nm = _name(a)
-            is_bad = ('#REF' in v or '#N/A' in v)  # refs_ext sudah ditangani di atas
-            if is_bad and _used_in_formula(nm):
-                still_used.add(nm)
-                is_bad = False
-            drop = is_bad
+            # Nama RUSAK (#REF!/#N/A) SELALU dibuang -- termasuk built-in _xlnm.* yang
+            # rusak (_FilterDatabase/Criteria/.../Auto_Open/Print_Area/Print_Titles) dan
+            # nama ber-scope sheet yang menggantung. TIDAK dikecualikan oleh "dipakai
+            # rumus": nilai #REF! intrinsik rusak -> rumus yang memakainya SUDAH #REF!,
+            # jadi menahannya tak menolong apa pun, hanya memenuhi Name Manager. Definisi
+            # lain bernama sama yang VALID (nilai tanpa #REF!) tetap aman (is_bad=False),
+            # dan rumus ber-scope cocok tetap resolve ke definisi valid itu.
+            drop = ('#REF' in v or '#N/A' in v)  # refs_ext sudah ditangani di atas
         drop_flags.append(drop)
         n_rm += drop
-    if still_used:
-        log.append('Nama rusak yang masih dipakai rumus (dipertahankan): %s'
-                   % ', '.join(sorted(still_used)[:10]))
     log.append('Defined name: %d -> hapus %d' % (len(dn), n_rm))
 
     # ---- styles.xml (cellXfs) & sharedStrings.xml : penomoran ulang global
@@ -772,15 +765,15 @@ def analyze(src, margin=6):
                          for a, v in dn)
     ext_kept = bool(ext_files) and (ext_in_formula or ext_used_trans)
 
-    # Mirror process(): nama #REF!/#N/A (termasuk built-in _xlnm.* yang rusak)
-    # dibuang, kecuali yang masih dipakai rumus; nama ber-[n] dibuang bila link
-    # eksternal tidak dipertahankan.
+    # Mirror process(): nama #REF!/#N/A (termasuk built-in _xlnm.* yang rusak &
+    # nama ber-scope sheet yang menggantung) SELALU dibuang; nama ber-[n] dibuang
+    # bila link eksternal tidak dipertahankan.
     droppable = 0
     for a, v in dn:
         if ext_re.search(v):
             drop = not ext_kept
         else:
-            drop = ('#REF' in v or '#N/A' in v) and not _used(_nm(a))
+            drop = ('#REF' in v or '#N/A' in v)
         droppable += drop
     if droppable:
         add(by_count(droppable, 50, 5), 'Defined name rusak',
