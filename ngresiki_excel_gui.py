@@ -169,6 +169,7 @@ class App:
         self.v_strings = tk.BooleanVar(value=True)
         self.v_calcchain = tk.BooleanVar(value=True)
         self.v_printer = tk.BooleanVar(value=True)
+        self.v_hidden = tk.BooleanVar(value=True)
         self.v_dry = tk.BooleanVar(value=False)
         self.v_timpa = tk.BooleanVar(value=False)
         self._check(opt, 'Termasuk subfolder', self.v_rek, 0, 0,
@@ -185,10 +186,14 @@ class App:
         self._check(opt, 'Buang calcChain', self.v_calcchain, 1, 0,
                     tip='Hapus berkas urutan hitung (calcChain). Aman — Excel '
                         'membangunnya ulang otomatis saat file dibuka.')
-        self._check(opt, 'Buang printerSettings', self.v_printer, 1, 1, span=2,
+        self._check(opt, 'Buang printerSettings', self.v_printer, 1, 1,
                     tip='Hapus pengaturan printer tersimpan (printer mana, dupleks, '
                         'dll). Orientasi & ukuran kertas tetap. Matikan bila Anda '
                         'perlu binding printer tertentu.')
+        self._check(opt, 'Buang hidden names', self.v_hidden, 1, 2,
+                    tip='Hapus "defined name" tersembunyi yang tak tampil di Name '
+                        'Manager — sisa add-in (mis. @RISK/FactSet) & makro lama — '
+                        'yang tidak dipakai rumus. Nama yang dipakai rumus tetap aman.')
         self._check(opt, 'Uji coba (tidak menulis)', self.v_dry, 2, 0,
                     tip='Hanya tampilkan laporan apa yang AKAN dibersihkan, tanpa '
                         'membuat file hasil apa pun.')
@@ -365,7 +370,7 @@ class App:
             opts = dict(margin=6, min_size=100000, dry=self.v_dry.get(),
                         do_styles=self.v_styles.get(), do_strings=self.v_strings.get(),
                         do_calcchain=self.v_calcchain.get(), do_printer=self.v_printer.get(),
-                        timpa=self.v_timpa.get())
+                        do_hidden=self.v_hidden.get(), timpa=self.v_timpa.get())
             t = threading.Thread(target=self._worker, args=(files, opts), daemon=True)
         t.start()
 

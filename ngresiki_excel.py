@@ -15,7 +15,9 @@ Yang dibersihkan:
      dipakai, atau merujuk nama lain yang tak-ada/ikut-rusak (-> #NAME?). Nama
      yang menghasilkan nilai nyata (konstanta, rujukan sel/range valid, rumus
      atas nama sehat) DIPERTAHANKAN -- termasuk definisi valid yang namanya
-     kebetulan sama dengan nama rusak.
+     kebetulan sama dengan nama rusak. Selain itu, hidden defined name (atribut
+     hidden="1", sisa add-in/Excel-4 macro mis. @RISK/FactSet) yang TIDAK dipakai
+     rumus & tak terjangkau nama dipertahankan ikut dibuang (matikan: --tanpa-hidden).
   3. Sel kosong yang hanya berisi format di luar area data (mis. sampai kolom
      XFD atau ratusan ribu baris kosong) -> dibuang. Isi, rumus, merge, dan
      format di dalam area data tidak disentuh. Makro VBA (.xlsm) tetap utuh.
@@ -141,13 +143,20 @@ def _name_ref_tokens(v, name_set):
     return out
 
 
-def broken_name_flags(dn, name_of, ext_kept):
-    """Tentukan defined name mana yang RUSAK (nilai error / sisa link mati) dan
-    harus dibuang, lewat evaluasi transitif.
+_HIDDEN_RE = re.compile(r'\bhidden="(?:1|true)"', re.I)
+
+
+def name_drop_flags(dn, name_of, ext_kept, used_pred=None, drop_hidden=False):
+    """Tentukan defined name mana yang dibuang, lewat evaluasi transitif.
 
     dn: list (attrs, value) urut dokumen (value masih ter-escape XML).
     name_of: fungsi attrs -> nama (string).
     ext_kept: True bila link eksternal benar-benar dipertahankan di output.
+    used_pred: fungsi nama -> bool, True bila nama dipakai rumus worksheet
+        (dipakai untuk keputusan hidden-name; boleh None bila drop_hidden=False).
+    drop_hidden: bila True, hidden defined name (atribut hidden="1", sisa add-in
+        /Excel-4 macro seperti @RISK/FactSet) yang TIDAK dipakai rumus DAN tak
+        terjangkau dari nama yang dipertahankan ikut dibuang.
 
     Sebuah nama RUSAK bila nilai (Refers To)-nya:
       - mengandung literal error (#REF!/#NAME?/#N/A/#VALUE!/...), atau
@@ -155,7 +164,10 @@ def broken_name_flags(dn, name_of, ext_kept):
       - menunjuk link eksternal [n] yang tidak dipertahankan, atau
       - merujuk nama lain yang TIDAK ADA / ikut rusak (transitif -> #NAME?).
     Nama yang menghasilkan nilai nyata (konstanta, rujukan sel/range valid,
-    rumus atas nama-nama sehat) DIPERTAHANKAN. Mengembalikan list bool sejajar dn.
+    rumus atas nama-nama sehat) DIPERTAHANKAN.
+
+    Mengembalikan (drop_flags, n_rusak, n_hidden): list bool sejajar dn, jumlah
+    nama rusak, dan jumlah hidden-name yang dibuang.
     """
     vals = [html.unescape(v).strip() for _, v in dn]
     names = [html.unescape(name_of(a)) for a, _ in dn]
@@ -187,7 +199,41 @@ def broken_name_flags(dn, name_of, ext_kept):
                 changed = True
         if not changed:
             break
-    return [not g for g in good]
+    drop = [not g for g in good]
+    n_rusak = sum(drop)
+    n_hidden = 0
+
+    if drop_hidden:
+        hidden = [bool(_HIDDEN_RE.search(a)) for a, _ in dn]
+        up = used_pred or (lambda nm: False)
+        # Nama "akar" yang pasti dipertahankan: tidak rusak DAN (terlihat di Name
+        # Manager ATAU dipakai rumus). Semua nama yang terjangkau dari akar lewat
+        # rujukan refers-to ikut dipertahankan (agar nama itu tak jadi #NAME?).
+        by_name = {}
+        for i, nm in enumerate(names):
+            by_name.setdefault(nm, []).append(i)
+        keep_names = set()
+        stack = []
+        for i in range(len(dn)):
+            if good[i] and ((not hidden[i]) or up(names[i])):
+                if names[i] not in keep_names:
+                    keep_names.add(names[i])
+                    stack.append(names[i])
+        while stack:
+            nm = stack.pop()
+            for i in by_name.get(nm, []):
+                if not good[i]:
+                    continue
+                for r in refs[i]:
+                    if r not in keep_names:
+                        keep_names.add(r)
+                        stack.append(r)
+        for i in range(len(dn)):
+            if good[i] and hidden[i] and names[i] not in keep_names:
+                drop[i] = True
+                n_hidden += 1
+
+    return drop, n_rusak, n_hidden
 
 
 def col2n(c):
@@ -418,7 +464,7 @@ def prune_cellstyles(styles_xml):
 
 
 def process(src, dst, margin, min_size, dry, do_styles=True, do_strings=True,
-            do_calcchain=True, do_printer=True):
+            do_calcchain=True, do_printer=True, do_hidden=True):
     zin = zipfile.ZipFile(src)
     names = zin.namelist()
     log = []
@@ -501,9 +547,16 @@ def process(src, dst, margin, min_size, dry, do_styles=True, do_strings=True,
     # Nama yang menghasilkan nilai nyata (konstanta, rujukan sel/range valid, rumus
     # atas nama sehat) DIPERTAHANKAN -- termasuk definisi valid yang namanya kebetulan
     # sama dengan nama rusak (resolusi ber-scope menjaga rumus tetap benar).
-    drop_flags = broken_name_flags(dn, _name, ext_kept)
+    # Opsional: hidden defined name (sisa add-in/Excel-4 macro, mis. @RISK/FactSet)
+    # yang tak dipakai rumus & tak terjangkau nama dipertahankan ikut dibuang.
+    drop_flags, n_rusak, n_hidden = name_drop_flags(
+        dn, _name, ext_kept, used_pred=_used_in_formula, drop_hidden=do_hidden)
     n_rm = sum(drop_flags)
-    log.append('Defined name: %d -> hapus %d' % (len(dn), n_rm))
+    if n_hidden:
+        log.append('Defined name: %d -> hapus %d (rusak %d + hidden tak-terpakai %d)'
+                   % (len(dn), n_rm, n_rusak, n_hidden))
+    else:
+        log.append('Defined name: %d -> hapus %d' % (len(dn), n_rm))
 
     # ---- styles.xml (cellXfs) & sharedStrings.xml : penomoran ulang global
     styles_xml = zin.read('xl/styles.xml').decode('utf8') if 'xl/styles.xml' in names else None
@@ -851,12 +904,19 @@ def analyze(src, margin=6):
     # Mirror process() PERSIS: evaluasi transitif -- nama ber-nilai error, =NA(),
     # konstanta array sisa link mati, link eksternal [n] tak-dipakai, atau yang
     # merujuk nama tak-ada/ikut-rusak (-> #NAME?) semuanya terhitung droppable.
-    droppable = sum(broken_name_flags(dn, _nm, ext_kept))
+    # n_hidden = hidden-name tak-terpakai (sisa add-in/Excel-4 macro) yg juga dibuang.
+    _flags, droppable, n_hidden = name_drop_flags(
+        dn, _nm, ext_kept, used_pred=_used, drop_hidden=True)
     if droppable:
         add(by_count(droppable, 50, 5), 'Defined name rusak',
             '%s dari %s nama ber-nilai error (#REF!/#NAME?/#N/A/...), =NA(), '
             'sisa link mati, atau merujuk nama tak-ada'
             % (format(droppable, ','), format(len(dn), ',')), 'ya')
+    if n_hidden:
+        add(by_count(n_hidden, 200, 20), 'Hidden defined name',
+            '%s nama tersembunyi (tak tampil di Name Manager) sisa add-in/'
+            'Excel-4 macro (mis. @RISK/FactSet), tak dipakai rumus'
+            % format(n_hidden, ','), 'ya')
     if ext_files:
         sz = sum(infos[n].file_size for n in ext_files)
         state = ('masih dipakai -> DIPERTAHANKAN' if ext_kept
@@ -1005,7 +1065,7 @@ def run_analyze(files, margin=6, emit=print):
 
 def run_files(files, margin=6, min_size=100000, dry=False,
               do_styles=True, do_strings=True, do_calcchain=True, do_printer=True,
-              timpa=False, emit=print):
+              do_hidden=True, timpa=False, emit=print):
     """Proses sekumpulan file; laporan dialirkan lewat emit(teks).
     Dipakai bersama oleh CLI dan GUI."""
     for f in files:
@@ -1015,7 +1075,7 @@ def run_files(files, margin=6, min_size=100000, dry=False,
         emit('%s (%s)' % (f, fmt(os.path.getsize(f))))
         try:
             log = process(f, dst, margin, min_size, dry, do_styles, do_strings,
-                           do_calcchain, do_printer)
+                           do_calcchain, do_printer, do_hidden)
             for l in log:
                 emit('  - ' + l)
             if dry:
@@ -1074,6 +1134,7 @@ def main():
     ap.add_argument('--tanpa-strings', action='store_true', help='jangan rapikan sharedStrings.xml')
     ap.add_argument('--tanpa-calcchain', action='store_true', help='jangan buang calcChain.xml')
     ap.add_argument('--tanpa-printer', action='store_true', help='jangan buang printerSettings')
+    ap.add_argument('--tanpa-hidden', action='store_true', help='jangan buang hidden defined name (sisa add-in/Excel-4 macro) yang tak dipakai rumus')
     ap.add_argument('--timpa', action='store_true', help='timpa file asli (backup .bak dibuat)')
     args = ap.parse_args()
 
@@ -1087,7 +1148,7 @@ def main():
     run_files(files, margin=args.margin, min_size=args.min_ukuran, dry=args.dry_run,
               do_styles=not args.tanpa_styles, do_strings=not args.tanpa_strings,
               do_calcchain=not args.tanpa_calcchain, do_printer=not args.tanpa_printer,
-              timpa=args.timpa, emit=print)
+              do_hidden=not args.tanpa_hidden, timpa=args.timpa, emit=print)
     return 0
 
 

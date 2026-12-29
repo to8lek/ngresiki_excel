@@ -17,7 +17,9 @@ offline. File asli **tidak diubah**; hasil disimpan sebagai `<nama>_bersih.xlsx`
    atau merujuk nama lain yang tak-ada/ikut-rusak (→ `#NAME?`). Nama yang menghasilkan
    **nilai nyata** (konstanta, rujukan sel/range valid, rumus atas nama sehat)
    **dipertahankan** — termasuk definisi valid yang namanya kebetulan sama dengan nama
-   rusak. `Print_Area` dsb. yang masih valid aman.
+   rusak. `Print_Area` dsb. yang masih valid aman. Selain itu, **hidden defined name**
+   (tak tampil di Name Manager — sisa add-in seperti @RISK/FactSet & makro lama) yang
+   **tidak dipakai rumus** ikut dibuang; matikan dengan `--tanpa-hidden`.
 3. **Sel kosong yang hanya berisi format** di luar area data (mis. sampai kolom
    XFD atau ratusan ribu baris kosong) — dibuang.
 4. **`styles.xml`** — dua lapis:
@@ -121,6 +123,7 @@ ikut di-commit; unduh `.exe` siap-pakai dari halaman **Releases** bila tersedia.
 | `--tanpa-strings` | jangan rapikan `sharedStrings.xml` |
 | `--tanpa-calcchain` | jangan buang `calcChain.xml` |
 | `--tanpa-printer` | jangan buang `printerSettings` |
+| `--tanpa-hidden` | jangan buang hidden defined name (sisa add-in/makro lama) yang tak dipakai rumus |
 | `--timpa` | timpa file asli; backup `.bak` dibuat lebih dulu |
 
 ## Catatan
