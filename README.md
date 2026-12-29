@@ -11,8 +11,13 @@ offline. File asli **tidak diubah**; hasil disimpan sebagai `<nama>_bersih.xlsx`
 
 1. **Link eksternal** (`xl/externalLinks`) — dihapus, **kecuali** masih dipakai
    rumus atau chart (dalam hal itu dipertahankan dan diberi peringatan).
-2. **Defined name (Name Manager) yang rusak** — `#REF!`, `#N/A`, atau menunjuk ke
-   file eksternal — dihapus, **kecuali** masih dipakai rumus. `Print_Area` dsb. aman.
+2. **Defined name (Name Manager) yang rusak** — dihapus lewat **evaluasi transitif**:
+   nilai error (`#REF!`/`#NAME?`/`#N/A`/`#VALUE!`/…), `=NA()`, konstanta array sisa
+   link mati / Excel-4 macro (`{"…"}`), menunjuk link eksternal `[n]` yang tak dipakai,
+   atau merujuk nama lain yang tak-ada/ikut-rusak (→ `#NAME?`). Nama yang menghasilkan
+   **nilai nyata** (konstanta, rujukan sel/range valid, rumus atas nama sehat)
+   **dipertahankan** — termasuk definisi valid yang namanya kebetulan sama dengan nama
+   rusak. `Print_Area` dsb. yang masih valid aman.
 3. **Sel kosong yang hanya berisi format** di luar area data (mis. sampai kolom
    XFD atau ratusan ribu baris kosong) — dibuang.
 4. **`styles.xml`** — dua lapis:

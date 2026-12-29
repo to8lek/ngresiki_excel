@@ -9,8 +9,13 @@ File asli TIDAK diubah; hasil disimpan sebagai <nama>_bersih.xlsx / .xlsm.
 Yang dibersihkan:
   1. Link eksternal (xl/externalLinks) -> dihapus, KECUALI masih dipakai rumus
      atau chart (dalam kasus itu dibiarkan dan diberi peringatan).
-  2. Defined name (Name Manager) yang rusak: #REF!, #N/A, atau menunjuk ke file
-     eksternal -> dihapus, KECUALI masih dipakai rumus. Print_Area dsb. aman.
+  2. Defined name (Name Manager) yang RUSAK -> dihapus (evaluasi transitif):
+     nilai error (#REF!/#NAME?/#N/A/#VALUE!/...), =NA(), konstanta array sisa
+     link mati / Excel-4 macro {"..."}, menunjuk link eksternal [n] yang tak
+     dipakai, atau merujuk nama lain yang tak-ada/ikut-rusak (-> #NAME?). Nama
+     yang menghasilkan nilai nyata (konstanta, rujukan sel/range valid, rumus
+     atas nama sehat) DIPERTAHANKAN -- termasuk definisi valid yang namanya
+     kebetulan sama dengan nama rusak.
   3. Sel kosong yang hanya berisi format di luar area data (mis. sampai kolom
      XFD atau ratusan ribu baris kosong) -> dibuang. Isi, rumus, merge, dan
      format di dalam area data tidak disentuh. Makro VBA (.xlsm) tetap utuh.
@@ -46,6 +51,7 @@ Pemakaian:
 Tutup file di Excel sebelum dijalankan.
 """
 import argparse
+import html
 import os
 import re
 import shutil
@@ -94,6 +100,94 @@ VOLATILE_RE = re.compile(
     r'\b(NOW|TODAY|RAND|RANDBETWEEN|RANDARRAY|OFFSET|INDIRECT|CELL|INFO)\s*\(', re.I)
 WHOLECOL_RE = re.compile(r'(?<![\w.$:])\$?[A-Z]{1,3}:\$?[A-Z]{1,3}(?![\w.$:(])')
 SEV_ORDER = {'TINGGI': 0, 'SEDANG': 1, 'RENDAH': 2, 'INFO': 3}
+
+
+# Literal error Excel yang bisa muncul di "Refers To" sebuah defined name.
+NAME_ERR_LITERALS = ('#REF!', '#N/A', '#NAME?', '#VALUE!', '#DIV/0!', '#NULL!',
+                     '#NUM!', '#SPILL!', '#CALC!', '#GETTING_DATA', '#FIELD!',
+                     '#CONNECT!', '#BLOCKED!', '#UNKNOWN!')
+_NAME_EXT_RE = re.compile(r'\[\d+\]')          # rujukan link eksternal [n]
+_CELL_A1_RE = re.compile(r'\$?[A-Z]{1,3}\$?\d+')
+
+
+def _arr_const_junk(su):
+    """True bila refers-to berupa konstanta array yang MENGANDUNG string, mis.
+    {"Sensitivity",...} atau {"'Sheet'!$A$1"}. Ini hampir selalu sampah: sisa
+    link mati, atau definisi Excel 4.0 Macro (Report Manager/Scenario, nama
+    wrn.*/rpt.*). Array murni angka {1,2,3} (bisa jadi koefisien sah) TIDAK
+    dianggap sampah."""
+    return su.startswith('{') and su.endswith('}') and '"' in su
+
+
+def _name_ref_tokens(v, name_set):
+    """Nama lain yang dirujuk oleh sebuah refers-to (buang string, nama sheet,
+    rujukan sel A1, kolom, fungsi, dan rujukan tabel berstruktur Table[...])."""
+    s = re.sub(r'"[^"]*"', ' ', v)          # string literal
+    s = re.sub(r"'[^']*'!", ' ', s)          # 'Nama Sheet'!
+    s = re.sub(r"[A-Za-z0-9_.]+!", ' ', s)   # Sheet! polos
+    s = _CELL_A1_RE.sub(' ', s)              # $A$1 / A1
+    out = set()
+    for t in re.findall(r"[A-Za-z_\\][\w.\\?]*", s):
+        if t in ('TRUE', 'FALSE'):
+            continue
+        if len(t) <= 3 and t.isalpha() and t.isupper():
+            continue                         # huruf kolom (A, AB, XFD)
+        # token diikuti '(' = fungsi, atau '[' = rujukan tabel -> bukan nama yg
+        # harus terdefinisi; lewati (arah aman: cenderung MEMPERTAHANKAN).
+        after = re.search(re.escape(t) + r'\s*([(\[])', v)
+        if after and t not in name_set:
+            continue
+        out.add(t)
+    return out
+
+
+def broken_name_flags(dn, name_of, ext_kept):
+    """Tentukan defined name mana yang RUSAK (nilai error / sisa link mati) dan
+    harus dibuang, lewat evaluasi transitif.
+
+    dn: list (attrs, value) urut dokumen (value masih ter-escape XML).
+    name_of: fungsi attrs -> nama (string).
+    ext_kept: True bila link eksternal benar-benar dipertahankan di output.
+
+    Sebuah nama RUSAK bila nilai (Refers To)-nya:
+      - mengandung literal error (#REF!/#NAME?/#N/A/#VALUE!/...), atau
+      - berupa =NA(), atau konstanta array sisa link mati {"...!..."}, atau
+      - menunjuk link eksternal [n] yang tidak dipertahankan, atau
+      - merujuk nama lain yang TIDAK ADA / ikut rusak (transitif -> #NAME?).
+    Nama yang menghasilkan nilai nyata (konstanta, rujukan sel/range valid,
+    rumus atas nama-nama sehat) DIPERTAHANKAN. Mengembalikan list bool sejajar dn.
+    """
+    vals = [html.unescape(v).strip() for _, v in dn]
+    names = [html.unescape(name_of(a)) for a, _ in dn]
+    name_set = set(names)
+
+    def intrinsic_bad(s):
+        if any(e in s for e in NAME_ERR_LITERALS):
+            return True
+        su = s.lstrip('=').strip()
+        if su == 'NA()':
+            return True
+        if _arr_const_junk(su):
+            return True
+        if not ext_kept and _NAME_EXT_RE.search(s):
+            return True
+        return False
+
+    good = [not intrinsic_bad(s) for s in vals]
+    refs = [_name_ref_tokens(vals[i], name_set) if good[i] else frozenset()
+            for i in range(len(dn))]
+    # Fixpoint: nama jadi RUSAK bila merujuk nama yang tak ada / tak sehat.
+    # Monoton menurun -> pasti berhenti.
+    while True:
+        good_names = {names[i] for i in range(len(dn)) if good[i]}
+        changed = False
+        for i in range(len(dn)):
+            if good[i] and any(r not in good_names for r in refs[i]):
+                good[i] = False
+                changed = True
+        if not changed:
+            break
+    return [not g for g in good]
 
 
 def col2n(c):
@@ -400,26 +494,15 @@ def process(src, dst, margin, min_size, dry, do_styles=True, do_strings=True,
     elif ext_files:
         log.append('Link eksternal dihapus: %d' % len(ext_files))
 
-    # Tentukan nama yang dibuang, PER-ELEMEN (urut dokumen, sejajar dgn finditer).
-    drop_flags = []
-    n_rm = 0
-    for a, v in dn:
-        refs_ext = bool(ext_re.search(v))
-        if refs_ext and not ext_kept:
-            # nama menunjuk [n] tapi link-nya tidak ada di output (dihapus atau yatim)
-            # -> pasti menggantung -> buang. Berlaku juga untuk _xlnm.* (_FilterDatabase).
-            drop = True
-        else:
-            # Nama RUSAK (#REF!/#N/A) SELALU dibuang -- termasuk built-in _xlnm.* yang
-            # rusak (_FilterDatabase/Criteria/.../Auto_Open/Print_Area/Print_Titles) dan
-            # nama ber-scope sheet yang menggantung. TIDAK dikecualikan oleh "dipakai
-            # rumus": nilai #REF! intrinsik rusak -> rumus yang memakainya SUDAH #REF!,
-            # jadi menahannya tak menolong apa pun, hanya memenuhi Name Manager. Definisi
-            # lain bernama sama yang VALID (nilai tanpa #REF!) tetap aman (is_bad=False),
-            # dan rumus ber-scope cocok tetap resolve ke definisi valid itu.
-            drop = ('#REF' in v or '#N/A' in v)  # refs_ext sudah ditangani di atas
-        drop_flags.append(drop)
-        n_rm += drop
+    # Tentukan nama yang dibuang lewat evaluasi TRANSITIF (urut dokumen, sejajar
+    # dgn finditer): nama ber-nilai error (#REF!/#NAME?/#N/A/#VALUE!/...), =NA(),
+    # konstanta array sisa link mati {"...!..."}, link eksternal [n] tak-dipakai,
+    # ATAU yang merujuk nama lain tak-ada/ikut-rusak (-> #NAME?) semuanya dibuang.
+    # Nama yang menghasilkan nilai nyata (konstanta, rujukan sel/range valid, rumus
+    # atas nama sehat) DIPERTAHANKAN -- termasuk definisi valid yang namanya kebetulan
+    # sama dengan nama rusak (resolusi ber-scope menjaga rumus tetap benar).
+    drop_flags = broken_name_flags(dn, _name, ext_kept)
+    n_rm = sum(drop_flags)
     log.append('Defined name: %d -> hapus %d' % (len(dn), n_rm))
 
     # ---- styles.xml (cellXfs) & sharedStrings.xml : penomoran ulang global
@@ -765,20 +848,14 @@ def analyze(src, margin=6):
                          for a, v in dn)
     ext_kept = bool(ext_files) and (ext_in_formula or ext_used_trans)
 
-    # Mirror process(): nama #REF!/#N/A (termasuk built-in _xlnm.* yang rusak &
-    # nama ber-scope sheet yang menggantung) SELALU dibuang; nama ber-[n] dibuang
-    # bila link eksternal tidak dipertahankan.
-    droppable = 0
-    for a, v in dn:
-        if ext_re.search(v):
-            drop = not ext_kept
-        else:
-            drop = ('#REF' in v or '#N/A' in v)
-        droppable += drop
+    # Mirror process() PERSIS: evaluasi transitif -- nama ber-nilai error, =NA(),
+    # konstanta array sisa link mati, link eksternal [n] tak-dipakai, atau yang
+    # merujuk nama tak-ada/ikut-rusak (-> #NAME?) semuanya terhitung droppable.
+    droppable = sum(broken_name_flags(dn, _nm, ext_kept))
     if droppable:
         add(by_count(droppable, 50, 5), 'Defined name rusak',
-            '%s dari %s nama menunjuk #REF!/#N/A/link eksternal '
-            '(bisa memicu dialog "Removed Records")'
+            '%s dari %s nama ber-nilai error (#REF!/#NAME?/#N/A/...), =NA(), '
+            'sisa link mati, atau merujuk nama tak-ada'
             % (format(droppable, ','), format(len(dn), ',')), 'ya')
     if ext_files:
         sz = sum(infos[n].file_size for n in ext_files)
