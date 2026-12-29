@@ -1103,20 +1103,38 @@ def run_files(files, margin=6, min_size=100000, dry=False,
 def collect(paths, recursive, keep_output=False):
     """Kumpulkan file .xlsx/.xlsm/.xltx/.xltm dari file/folder yang diberikan.
     keep_output=True menyertakan file hasil (<nama>_bersih.*) -- dipakai mode
-    diagnosa yang memang ingin bisa menelaah file hasil pembersihan."""
-    out = []
+    diagnosa yang memang ingin bisa menelaah file hasil pembersihan.
+
+    File yang DIPILIH EKSPLISIT (argumen/tombol +File, bukan hasil scan folder)
+    tidak pernah disaring oleh aturan _bersih: kalau pengguna sengaja memilih
+    sebuah file hasil, hormati pilihannya. Penyaringan _bersih hanya berlaku saat
+    memindai isi folder, agar output sendiri tak ikut terproses berulang."""
+    # path -> explicit? (True bila dipilih langsung). explicit menang bila duplikat.
+    seen = {}
     for p in paths:
         if os.path.isdir(p):
             if recursive:
                 for r, _, fs in os.walk(p):
-                    out += [os.path.join(r, f) for f in fs]
+                    for f in fs:
+                        fp = os.path.join(r, f)
+                        seen[fp] = seen.get(fp, False)
             else:
-                out += [os.path.join(p, f) for f in os.listdir(p)]
+                for f in os.listdir(p):
+                    fp = os.path.join(p, f)
+                    seen[fp] = seen.get(fp, False)
         else:
-            out.append(p)
-    return sorted(f for f in out if f.lower().endswith(('.xlsx', '.xlsm', '.xltx', '.xltm'))
-                  and not os.path.basename(f).startswith('~$')
-                  and (keep_output or not os.path.splitext(f)[0].endswith('_bersih')))
+            seen[p] = True
+
+    def ok(f, explicit):
+        if not f.lower().endswith(('.xlsx', '.xlsm', '.xltx', '.xltm')):
+            return False
+        if os.path.basename(f).startswith('~$'):
+            return False
+        if explicit or keep_output:
+            return True
+        return not os.path.splitext(f)[0].endswith('_bersih')
+
+    return sorted(f for f, explicit in seen.items() if ok(f, explicit))
 
 
 def main():

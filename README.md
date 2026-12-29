@@ -137,3 +137,7 @@ ikut di-commit; unduh `.exe` siap-pakai dari halaman **Releases** bila tersedia.
   style), dan tiap pembersihan diverifikasi resolve byte-identik.
 - Bila sebuah file berperilaku aneh, coba `--tanpa-styles` dan/atau
   `--tanpa-strings` untuk mengisolasi.
+- Saat **memindai folder**, file hasil (`<nama>_bersih.xlsx`) dilewati agar output
+  sendiri tak ikut terproses. Tapi bila Anda **memilih file `_bersih` secara langsung**
+  (argumen / tombol **+ File**), file itu tetap diproses (hasilnya `..._bersih_bersih.xlsx`)
+  — berguna untuk membersihkan ulang file keluaran versi lama.
